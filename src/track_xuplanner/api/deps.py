@@ -1,11 +1,26 @@
-"""FastAPI dependency injection providers for configuration, BYOK resolution, and AI clients."""
+"""FastAPI dependency injection providers for configuration, persistence, mobility, and AI."""
 
 from __future__ import annotations
 
-from typing import Annotated
+from collections.abc import AsyncIterator
+from typing import Annotated, cast
 
-from fastapi import Depends, Header, HTTPException, status
+import httpx
+from fastapi import Depends, Header, HTTPException, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from track_xuplanner.adapters.db.repositories import (
+    SQLAlchemyLocationRepository,
+    SQLAlchemyPlanRepository,
+    SQLAlchemyPreferenceRepository,
+)
+from track_xuplanner.adapters.db.session import DatabaseManager
+from track_xuplanner.adapters.routing.providers import (
+    OpenRouteServiceProvider,
+    OsrmRouteProvider,
+    ResilientRouteProvider,
+)
+from track_xuplanner.adapters.weather.open_meteo import OpenMeteoWeatherProvider
 from track_xuplanner.ai.gemini_client import GeminiClient
 from track_xuplanner.core.config import Settings, get_settings
 from track_xuplanner.core.security import (
@@ -15,12 +30,141 @@ from track_xuplanner.core.security import (
     ResolvedApiKey,
     resolve_gemini_api_key,
 )
-from track_xuplanner.domain.ports import LLMClient
+from track_xuplanner.domain.ports import (
+    LLMClient,
+    LocationRepository,
+    PlanRepository,
+    PreferenceRepository,
+    RouteProvider,
+    WeatherProvider,
+)
 
 
 def get_app_settings() -> Settings:
     """Provide active application settings."""
     return get_settings()
+
+
+def build_weather_provider(
+    settings: Settings,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> WeatherProvider:
+    """Construct the configured `OpenMeteoWeatherProvider` instance."""
+    return OpenMeteoWeatherProvider(
+        base_url=settings.open_meteo_base_url,
+        timeout_seconds=settings.external_api_timeout_seconds,
+        max_retries=settings.external_api_max_retries,
+        cache_ttl_seconds=settings.weather_cache_ttl_seconds,
+        http_client=http_client,
+    )
+
+
+def build_route_provider(
+    settings: Settings,
+    *,
+    http_client: httpx.AsyncClient | None = None,
+) -> RouteProvider:
+    """Construct dual routing provider (ORS when key configured, else OSRM) + degraded fallback."""
+    osrm = OsrmRouteProvider(
+        base_url=settings.osrm_base_url,
+        timeout_seconds=settings.external_api_timeout_seconds,
+        max_retries=settings.external_api_max_retries,
+        http_client=http_client,
+    )
+    if settings.openrouteservice_api_key is not None:
+        ors = OpenRouteServiceProvider(
+            settings.openrouteservice_api_key,
+            base_url=settings.openrouteservice_base_url,
+            timeout_seconds=settings.external_api_timeout_seconds,
+            max_retries=settings.external_api_max_retries,
+            http_client=http_client,
+        )
+        return ResilientRouteProvider(
+            primary=ors,
+            secondary=osrm,
+            enable_degraded_fallback=True,
+        )
+    return ResilientRouteProvider(
+        primary=osrm,
+        secondary=None,
+        enable_degraded_fallback=True,
+    )
+
+
+async def _ensure_db_manager(request: Request, settings: Settings) -> DatabaseManager:
+    """Retrieve or lazily initialize `DatabaseManager` on `app.state` (supports ASGITransport)."""
+    state = request.app.state
+    db_manager = getattr(state, "db_manager", None)
+    if not isinstance(db_manager, DatabaseManager):
+        db_manager = DatabaseManager(settings.database_url)
+        state.db_manager = db_manager
+        state.db_schema_ready = False
+
+    if not getattr(state, "db_schema_ready", False):
+        await db_manager.init_schema()
+        state.db_schema_ready = True
+
+    return db_manager
+
+
+async def get_db_session(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> AsyncIterator[AsyncSession]:
+    """Yield a request-scoped async SQLAlchemy session."""
+    db_manager = await _ensure_db_manager(request, settings)
+    async with db_manager.create_session() as session:
+        yield session
+
+
+def get_location_repository(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> LocationRepository:
+    """Provide `LocationRepository` backed by the active request session."""
+    return SQLAlchemyLocationRepository(session)
+
+
+def get_preference_repository(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> PreferenceRepository:
+    """Provide `PreferenceRepository` backed by the active request session."""
+    return SQLAlchemyPreferenceRepository(session)
+
+
+def get_plan_repository(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> PlanRepository:
+    """Provide `PlanRepository` backed by the active request session."""
+    return SQLAlchemyPlanRepository(session)
+
+
+def get_weather_provider(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> WeatherProvider:
+    """Provide app-scoped `WeatherProvider` (preserving TTL forecast cache across requests)."""
+    existing = getattr(request.app.state, "weather_provider", None)
+    if existing is not None:
+        return cast(WeatherProvider, existing)
+    http_client = getattr(request.app.state, "http_client", None)
+    provider = build_weather_provider(settings, http_client=http_client)
+    request.app.state.weather_provider = provider
+    return provider
+
+
+def get_route_provider(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> RouteProvider:
+    """Provide app-scoped `RouteProvider` (ORS/OSRM + degraded Haversine fallback)."""
+    existing = getattr(request.app.state, "route_provider", None)
+    if existing is not None:
+        return cast(RouteProvider, existing)
+    http_client = getattr(request.app.state, "http_client", None)
+    provider = build_route_provider(settings, http_client=http_client)
+    request.app.state.route_provider = provider
+    return provider
 
 
 def get_resolved_api_key(

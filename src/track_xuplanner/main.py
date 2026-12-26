@@ -1,21 +1,29 @@
-"""FastAPI application entrypoint with security hardening and sanitized error handling."""
+"""FastAPI application entrypoint with security hardening, lifespan, and sanitized errors."""
 
 from __future__ import annotations
 
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from track_xuplanner import __version__
-from track_xuplanner.api.deps import get_app_settings
+from track_xuplanner.adapters.db.session import DatabaseManager
+from track_xuplanner.api.deps import (
+    build_route_provider,
+    build_weather_provider,
+    get_app_settings,
+)
 from track_xuplanner.api.v1.health import router as health_router
+from track_xuplanner.api.v1.plans import router as domain_v1_router
 from track_xuplanner.core.config import Settings, get_settings
 from track_xuplanner.core.logging import (
     configure_logging,
@@ -32,6 +40,11 @@ from track_xuplanner.core.security import (
     SecurityConfigurationError,
 )
 from track_xuplanner.domain.ports import (
+    DomainError,
+    DomainValidationError,
+    EntityConflictError,
+    EntityNotFoundError,
+    ExternalToolError,
     LLMAuthenticationError,
     LLMProviderError,
     LLMRateLimitError,
@@ -59,6 +72,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redact_pii=active_settings.enable_pii_redaction,
     )
 
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        db_manager = getattr(app_instance.state, "db_manager", None)
+        if not isinstance(db_manager, DatabaseManager):
+            db_manager = DatabaseManager(active_settings.database_url)
+            app_instance.state.db_manager = db_manager
+        await db_manager.init_schema()
+        app_instance.state.db_schema_ready = True
+
+        http_client = httpx.AsyncClient(timeout=active_settings.external_api_timeout_seconds)
+        app_instance.state.http_client = http_client
+        if getattr(app_instance.state, "weather_provider", None) is None:
+            app_instance.state.weather_provider = build_weather_provider(
+                active_settings,
+                http_client=http_client,
+            )
+        if getattr(app_instance.state, "route_provider", None) is None:
+            app_instance.state.route_provider = build_route_provider(
+                active_settings,
+                http_client=http_client,
+            )
+        try:
+            yield
+        finally:
+            await http_client.aclose()
+            await db_manager.dispose()
+
     is_prod = active_settings.app_env == "production"
     application = FastAPI(
         title="Track-XuPlanner API",
@@ -67,6 +107,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url=None if is_prod else "/docs",
         redoc_url=None if is_prod else "/redoc",
         openapi_url=None if is_prod else "/openapi.json",
+        lifespan=lifespan,
     )
 
     if settings is not None:
@@ -132,6 +173,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content={"detail": sanitized_errors, "trace_id": get_trace_id()},
         )
 
+    @application.exception_handler(DomainError)
+    async def handle_domain_error(
+        _request: Request,
+        exc: DomainError,
+    ) -> JSONResponse:
+        if isinstance(exc, EntityNotFoundError):
+            code = status.HTTP_404_NOT_FOUND
+        elif isinstance(exc, EntityConflictError):
+            code = status.HTTP_409_CONFLICT
+        elif isinstance(exc, DomainValidationError):
+            code = status.HTTP_422_UNPROCESSABLE_CONTENT
+        else:
+            code = status.HTTP_400_BAD_REQUEST
+
+        safe_msg = redact_sensitive_text(str(exc), extra_secrets=known_secrets)
+        return JSONResponse(
+            status_code=code,
+            content={"detail": safe_msg, "trace_id": get_trace_id()},
+        )
+
+    @application.exception_handler(ExternalToolError)
+    async def handle_external_tool_error(
+        _request: Request,
+        exc: ExternalToolError,
+    ) -> JSONResponse:
+        if exc.status_code == 504:
+            code = status.HTTP_504_GATEWAY_TIMEOUT
+        elif exc.status_code == 429:
+            code = status.HTTP_429_TOO_MANY_REQUESTS
+        else:
+            code = status.HTTP_502_BAD_GATEWAY
+
+        safe_msg = redact_sensitive_text(str(exc), extra_secrets=known_secrets)
+        return JSONResponse(
+            status_code=code,
+            content={"detail": safe_msg, "trace_id": get_trace_id()},
+        )
+
     @application.exception_handler(SecurityConfigurationError)
     async def handle_security_error(
         _request: Request,
@@ -184,6 +263,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     application.include_router(health_router, prefix="/api/v1")
+    application.include_router(domain_v1_router, prefix="/api/v1")
     return application
 
 

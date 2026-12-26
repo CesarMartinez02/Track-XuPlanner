@@ -139,10 +139,10 @@ El proyecto soportará **dos modos seguros** (sin almacenar ni registrar nunca l
 - [x] Adaptador `ai/gemini_client.py` usando `google-genai` con `store=False`, timeouts, retries con *exponential backoff* y pruebas unitarias con mocks.
 - [x] Esqueleto FastAPI (`main.py`, `api/deps.py`, `api/v1/health.py`) y documentación de arquitectura (`docs/ARCHITECTURE.md`).
 
-### Fase 2 — Dominio de Movilidad, Agenda y Herramientas Reales
-- Modelos y endpoints CRUD para planes del día, ubicaciones guardadas (alias como `"Casa"`, `"Oficina"` sin exponer dirección al LLM) y preferencias de movilidad.
-- Conectores reales a Open-Meteo (clima) y OpenRouteService/OSRM (rutas/tiempos).
-- Tests unitarios y de integración con respuestas cacheadas/mockeadas.
+### Fase 2 — Dominio de Movilidad, Agenda y Herramientas Reales *(Completada)*
+- [x] Modelos y endpoints CRUD para planes del día, ubicaciones guardadas (alias como `"Casa"`, `"Oficina"` sin exponer dirección al LLM) y preferencias de movilidad.
+- [x] Conectores reales a Open-Meteo (clima) y OpenRouteService/OSRM (rutas/tiempos con modo degradado aproximado y aviso explícito ante fallas de conexión).
+- [x] Tests unitarios, de integración y de seguridad con respuestas cacheadas/mockeadas.
 
 ### Fase 3 — Bóveda de Tickets/Reservas (RAG) y Guardrails
 - Ingesta segura de PDFs/texto (límite de tamaño, validación de tipo MIME, saneamiento) con extracción estructurada de fecha, ubicación y política de cancelación.

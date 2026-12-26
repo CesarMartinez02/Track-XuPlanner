@@ -23,7 +23,9 @@ from track_xuplanner.main import create_app
 # Synthetic test tokens matching real Google/Bearer credential shapes
 SYNTHETIC_GOOGLE_KEY = "AIzaSyTestOnly_DoNotUse_998877665544332211"  # pragma: allowlist secret
 SYNTHETIC_CUSTOM_SECRET = "CustomVaultSecret_ZxCvBnM_987654321"  # pragma: allowlist secret
-SYNTHETIC_BEARER = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.syntheticPayloadToken"  # pragma: allowlist secret
+SYNTHETIC_BEARER = (
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.syntheticPayloadToken"  # pragma: allowlist secret
+)
 SYNTHETIC_EMAIL = "viajero.prueba@example.org"
 SYNTHETIC_PHONE = "+34 612-345-678"
 
@@ -51,7 +53,8 @@ def test_repr_and_str_never_expose_secrets() -> None:
 
 def test_redact_sensitive_text_and_sanitize_data_mask_keys_headers_and_pii() -> None:
     raw_text = (
-        f"Failed calling https://generativelanguage.googleapis.com/v1/interactions?key={SYNTHETIC_GOOGLE_KEY} "
+        "Failed calling https://generativelanguage.googleapis.com/v1/interactions"
+        f"?key={SYNTHETIC_GOOGLE_KEY} "
         f"headers: X-Gemini-Api-Key: {SYNTHETIC_CUSTOM_SECRET}, "
         f"Authorization: Bearer {SYNTHETIC_BEARER} "
         f"user={SYNTHETIC_EMAIL} phone={SYNTHETIC_PHONE}"
@@ -83,7 +86,7 @@ def test_redact_sensitive_text_and_sanitize_data_mask_keys_headers_and_pii() -> 
 def test_logging_filter_redacts_interpolated_args_and_exception_tracebacks() -> None:
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
-    redactor = SensitiveDataFilter( redact_pii=True)
+    redactor = SensitiveDataFilter(redact_pii=True)
     redactor.register_secret(SYNTHETIC_CUSTOM_SECRET)
     handler.addFilter(redactor)
     handler.setFormatter(StructuredJsonFormatter())
@@ -158,3 +161,29 @@ async def test_http_responses_and_unhandled_exceptions_never_leak_keys() -> None
         assert resp_502.status_code == 502
         assert SYNTHETIC_GOOGLE_KEY not in resp_502.text
         assert SYNTHETIC_CUSTOM_SECRET not in resp_502.text
+
+
+async def test_external_tool_errors_never_leak_openrouteservice_secret() -> None:
+    from track_xuplanner.domain.ports import RouteProviderError
+
+    settings = make_settings(
+        app_env="test",
+        openrouteservice_api_key=SecretStr(SYNTHETIC_CUSTOM_SECRET),
+    )
+    app = create_app(settings=settings)
+
+    @app.get("/api/v1/_explode_route")
+    async def _explode_route() -> dict[str, str]:
+        raise RouteProviderError(
+            f"ORS failed with Authorization: {SYNTHETIC_CUSTOM_SECRET}",
+            status_code=502,
+        )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False),
+        base_url="http://testserver",
+    ) as client:
+        resp = await client.get("/api/v1/_explode_route")
+        assert resp.status_code == 502
+        assert SYNTHETIC_CUSTOM_SECRET not in resp.text
+        assert "[REDACTED_" in resp.text
