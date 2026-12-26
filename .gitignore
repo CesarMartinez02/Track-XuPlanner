@@ -1,0 +1,67 @@
+# =========================
+# Secrets & Environment
+# =========================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*secret*
+*credentials*
+!tests/**/*.py
+
+# =========================
+# Local Data & Personal Docs (NEVER commit PII)
+# =========================
+data/
+uploads/
+storage/
+vector_store/
+*.db
+*.sqlite
+*.sqlite3
+*.faiss
+*.chroma
+
+# =========================
+# Python
+# =========================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# =========================
+# Frontend (Node / Vite)
+# =========================
+node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+pnpm-debug.log*
+
+# =========================
+# Logs & Traces
+# =========================
+logs/
+*.log
+
+# =========================
+# IDE & OS
+# =========================
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
