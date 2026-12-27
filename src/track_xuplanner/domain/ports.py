@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from track_xuplanner.domain.models import (
     Coordinates,
+    DocumentChunk,
+    IndexingMode,
     MobilityPreference,
     Plan,
     PlanCategory,
@@ -16,7 +18,9 @@ from track_xuplanner.domain.models import (
     PlanStatus,
     RouteEstimate,
     SavedLocation,
+    ScoredChunk,
     TransportMode,
+    VaultDocument,
     WeatherForecast,
 )
 
@@ -24,7 +28,7 @@ ModelTier = Literal["agent", "light"]
 
 
 # ---------------------------------------------------------------------------
-# Domain & Persistence Exceptions
+# Domain, Persistence & Document Vault Exceptions
 # ---------------------------------------------------------------------------
 
 
@@ -33,7 +37,7 @@ class DomainError(Exception):
 
 
 class EntityNotFoundError(DomainError):
-    """Raised when a requested plan or saved location does not exist."""
+    """Raised when a requested plan, saved location, or document does not exist."""
 
 
 class EntityConflictError(DomainError):
@@ -42,6 +46,22 @@ class EntityConflictError(DomainError):
 
 class DomainValidationError(DomainError):
     """Raised when domain invariants fail validation."""
+
+
+class DocumentVaultError(DomainError):
+    """Base exception for document upload, validation, and guardrail rejections."""
+
+
+class UploadTooLargeError(DocumentVaultError):
+    """Raised when an uploaded file exceeds `MAX_UPLOAD_SIZE_MB` (`RSEC-08`)."""
+
+
+class UnsupportedMediaTypeError(DocumentVaultError):
+    """Raised when an uploaded file fails extension or magic-byte MIME verification (`RSEC-08`)."""
+
+
+class InvalidUploadError(DocumentVaultError):
+    """Raised when an uploaded file is empty, malformed, encrypted, or unsafe (`RSEC-08`)."""
 
 
 # ---------------------------------------------------------------------------
@@ -160,7 +180,7 @@ class LLMClient(Protocol):
 
 
 # ---------------------------------------------------------------------------
-# Persistence Ports (Phase 2)
+# Persistence Ports (Phase 2 & Phase 3)
 # ---------------------------------------------------------------------------
 
 
@@ -251,6 +271,65 @@ class PlanRepository(Protocol):
     ) -> Plan: ...
 
     async def delete(self, plan_id: str) -> None: ...
+
+
+@runtime_checkable
+class DocumentRepository(Protocol):
+    """Repository port for ingested reservation/ticket document metadata (`RF-04`, `RF-05`)."""
+
+    async def save_document(
+        self,
+        document: VaultDocument,
+        *,
+        storage_filename: str,
+    ) -> VaultDocument: ...
+
+    async def list_documents(self) -> list[VaultDocument]: ...
+
+    async def get_document(self, document_id: str) -> VaultDocument | None: ...
+
+    async def update_indexing_mode(
+        self,
+        document_id: str,
+        *,
+        indexing_mode: IndexingMode,
+    ) -> None: ...
+
+    async def delete_document(self, document_id: str) -> str: ...
+
+
+@runtime_checkable
+class VectorStore(Protocol):
+    """Port for hybrid semantic + lexical chunk indexing and retrieval (`RF-05`, `RF-06`)."""
+
+    async def upsert_chunks(
+        self,
+        chunks: Sequence[DocumentChunk],
+        *,
+        embeddings: Sequence[Sequence[float]] | None = None,
+    ) -> None: ...
+
+    async def list_chunks_without_embeddings(
+        self,
+        *,
+        document_ids: Sequence[str] | None = None,
+    ) -> list[DocumentChunk]: ...
+
+    async def backfill_embeddings(
+        self,
+        chunk_embeddings: Mapping[str, Sequence[float]],
+    ) -> set[str]: ...
+
+    async def search(
+        self,
+        query_text: str,
+        *,
+        query_embedding: Sequence[float] | None = None,
+        top_k: int = 4,
+        document_ids: Sequence[str] | None = None,
+    ) -> list[ScoredChunk]: ...
+
+    async def delete_by_document_id(self, document_id: str) -> None: ...
 
 
 # ---------------------------------------------------------------------------

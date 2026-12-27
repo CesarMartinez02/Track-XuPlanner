@@ -144,10 +144,10 @@ El proyecto soportará **dos modos seguros** (sin almacenar ni registrar nunca l
 - [x] Conectores reales a Open-Meteo (clima) y OpenRouteService/OSRM (rutas/tiempos con modo degradado aproximado y aviso explícito ante fallas de conexión).
 - [x] Tests unitarios, de integración y de seguridad con respuestas cacheadas/mockeadas.
 
-### Fase 3 — Bóveda de Tickets/Reservas (RAG) y Guardrails
-- Ingesta segura de PDFs/texto (límite de tamaño, validación de tipo MIME, saneamiento) con extracción estructurada de fecha, ubicación y política de cancelación.
-- Pipeline RAG con `gemini-embedding-001`, búsqueda híbrida y citas obligatorias al fragmento fuente.
-- Implementación de `pii_redactor.py` (enmascaramiento reversible de direcciones, teléfonos, correos, códigos de reserva) e `injection_guard.py`.
+### Fase 3 — Bóveda de Tickets/Reservas (RAG) y Guardrails *(Completada)*
+- [x] Ingesta segura de PDFs/texto (límite de tamaño, validación de extensión y *magic bytes*, anti-*path traversal*, bloqueo de scripts PDF) con extracción estructurada de fecha, ubicación y política de cancelación (`gemini-3.5-flash-lite` + fallback heurístico local sin API key).
+- [x] Pipeline RAG sobre almacén híbrido SQLite (`gemini-embedding-001` coseno + BM25 con *Reciprocal Rank Fusion*, *lazy backfill* y fallback extractivo local con citas obligatorias al fragmento fuente).
+- [x] Implementación de `pii_redactor.py` (enmascaramiento reversible de direcciones, teléfonos, correos, documentos de identidad y códigos de reserva) e `injection_guard.py`.
 
 ### Fase 4 — Agente Orquestador y Prompt Registry
 - Prompt Registry versionado en `prompts/*.yaml`.

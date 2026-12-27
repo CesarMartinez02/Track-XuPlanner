@@ -13,10 +13,11 @@
 # =========================
 # Local Data & Personal Docs (NEVER commit PII)
 # =========================
-data/
-uploads/
-storage/
-vector_store/
+/data/
+/uploads/
+/storage/
+/vector_store/
+!src/track_xuplanner/**
 *.db
 *.sqlite
 *.sqlite3

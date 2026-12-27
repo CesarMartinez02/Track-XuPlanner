@@ -1,4 +1,4 @@
-"""SQLAlchemy implementations of Location, Preference, and Plan repositories."""
+"""SQLAlchemy implementations of Location, Preference, Plan, and Document repositories."""
 
 from __future__ import annotations
 
@@ -14,8 +14,12 @@ from track_xuplanner.adapters.db.orm_models import (
     MobilityPreferenceORM,
     PlanORM,
     SavedLocationORM,
+    VaultDocumentORM,
 )
 from track_xuplanner.domain.models import (
+    DocumentType,
+    ExtractedTicketMetadata,
+    IndexingMode,
     MobilityPreference,
     Plan,
     PlanCategory,
@@ -23,6 +27,7 @@ from track_xuplanner.domain.models import (
     PlanStatus,
     SavedLocation,
     TransportMode,
+    VaultDocument,
     clean_alias_display,
     ensure_utc,
     normalize_alias_key,
@@ -454,3 +459,84 @@ class SQLAlchemyPlanRepository:
 
         await self._session.delete(row)
         await self._session.commit()
+
+
+def _document_to_domain(row: VaultDocumentORM) -> VaultDocument:
+    parsed_meta = ExtractedTicketMetadata.model_validate_json(row.metadata_json)
+    return VaultDocument(
+        id=row.id,
+        filename=row.filename,
+        document_type=cast(DocumentType, row.document_type),
+        content_type=row.content_type,
+        size_bytes=row.size_bytes,
+        sha256_hash=row.sha256_hash,
+        chunk_count=row.chunk_count,
+        indexing_mode=cast(IndexingMode, row.indexing_mode),
+        injection_detected=row.injection_detected,
+        metadata=parsed_meta,
+        created_at=ensure_utc(row.created_at),
+    )
+
+
+class SQLAlchemyDocumentRepository:
+    """Async repository for ingested user tickets, reservations, and policies (`RF-04`, `RF-05`)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def save_document(
+        self,
+        document: VaultDocument,
+        *,
+        storage_filename: str,
+    ) -> VaultDocument:
+        row = VaultDocumentORM(
+            id=document.id,
+            filename=document.filename,
+            storage_filename=storage_filename,
+            document_type=document.document_type,
+            content_type=document.content_type,
+            size_bytes=document.size_bytes,
+            sha256_hash=document.sha256_hash,
+            chunk_count=document.chunk_count,
+            indexing_mode=document.indexing_mode,
+            injection_detected=document.injection_detected,
+            metadata_json=document.metadata.model_dump_json(),
+            created_at=document.created_at,
+        )
+        self._session.add(row)
+        await self._session.commit()
+        return document
+
+    async def list_documents(self) -> list[VaultDocument]:
+        stmt = select(VaultDocumentORM).order_by(VaultDocumentORM.created_at.desc())
+        rows = (await self._session.execute(stmt)).scalars().all()
+        return [_document_to_domain(row) for row in rows]
+
+    async def get_document(self, document_id: str) -> VaultDocument | None:
+        stmt = select(VaultDocumentORM).where(VaultDocumentORM.id == document_id)
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        return _document_to_domain(row) if row is not None else None
+
+    async def update_indexing_mode(
+        self,
+        document_id: str,
+        *,
+        indexing_mode: IndexingMode,
+    ) -> None:
+        stmt = select(VaultDocumentORM).where(VaultDocumentORM.id == document_id)
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        if row is not None:
+            row.indexing_mode = indexing_mode
+            await self._session.commit()
+
+    async def delete_document(self, document_id: str) -> str:
+        stmt = select(VaultDocumentORM).where(VaultDocumentORM.id == document_id)
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        if row is None:
+            raise EntityNotFoundError(f"Document '{document_id}' was not found.")
+
+        storage_filename = row.storage_filename
+        await self._session.delete(row)
+        await self._session.commit()
+        return storage_filename

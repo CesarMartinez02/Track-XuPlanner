@@ -60,3 +60,24 @@ class PlanORM(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class VaultDocumentORM(Base):
+    """Persistence table for ingested reservation/ticket vault documents (`RF-04`, `RF-05`)."""
+
+    __tablename__ = "vault_documents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    filename: Mapped[str] = mapped_column(String(200), nullable=False)
+    storage_filename: Mapped[str] = mapped_column(String(128), nullable=False)
+    document_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    indexing_mode: Mapped[str] = mapped_column(String(24), nullable=False)
+    injection_detected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    metadata_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=False
+    )

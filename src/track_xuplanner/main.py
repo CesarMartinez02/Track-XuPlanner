@@ -22,6 +22,7 @@ from track_xuplanner.api.deps import (
     build_weather_provider,
     get_app_settings,
 )
+from track_xuplanner.api.v1.documents import router as documents_router
 from track_xuplanner.api.v1.health import router as health_router
 from track_xuplanner.api.v1.plans import router as domain_v1_router
 from track_xuplanner.core.config import Settings, get_settings
@@ -45,10 +46,13 @@ from track_xuplanner.domain.ports import (
     EntityConflictError,
     EntityNotFoundError,
     ExternalToolError,
+    InvalidUploadError,
     LLMAuthenticationError,
     LLMProviderError,
     LLMRateLimitError,
     LLMTimeoutError,
+    UnsupportedMediaTypeError,
+    UploadTooLargeError,
 )
 
 logger = logging.getLogger(__name__)
@@ -182,7 +186,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             code = status.HTTP_404_NOT_FOUND
         elif isinstance(exc, EntityConflictError):
             code = status.HTTP_409_CONFLICT
-        elif isinstance(exc, DomainValidationError):
+        elif isinstance(exc, UploadTooLargeError):
+            code = 413
+        elif isinstance(exc, UnsupportedMediaTypeError):
+            code = status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+        elif isinstance(exc, (DomainValidationError, InvalidUploadError)):
             code = status.HTTP_422_UNPROCESSABLE_CONTENT
         else:
             code = status.HTTP_400_BAD_REQUEST
@@ -264,6 +272,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application.include_router(health_router, prefix="/api/v1")
     application.include_router(domain_v1_router, prefix="/api/v1")
+    application.include_router(documents_router, prefix="/api/v1")
     return application
 
 

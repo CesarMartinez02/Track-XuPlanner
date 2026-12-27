@@ -10,6 +10,7 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from track_xuplanner.adapters.db.repositories import (
+    SQLAlchemyDocumentRepository,
     SQLAlchemyLocationRepository,
     SQLAlchemyPlanRepository,
     SQLAlchemyPreferenceRepository,
@@ -20,6 +21,7 @@ from track_xuplanner.adapters.routing.providers import (
     OsrmRouteProvider,
     ResilientRouteProvider,
 )
+from track_xuplanner.adapters.vector_store.sqlite_hybrid_store import SqliteHybridVectorStore
 from track_xuplanner.adapters.weather.open_meteo import OpenMeteoWeatherProvider
 from track_xuplanner.ai.gemini_client import GeminiClient
 from track_xuplanner.core.config import Settings, get_settings
@@ -31,11 +33,13 @@ from track_xuplanner.core.security import (
     resolve_gemini_api_key,
 )
 from track_xuplanner.domain.ports import (
+    DocumentRepository,
     LLMClient,
     LocationRepository,
     PlanRepository,
     PreferenceRepository,
     RouteProvider,
+    VectorStore,
     WeatherProvider,
 )
 
@@ -139,6 +143,26 @@ def get_plan_repository(
     return SQLAlchemyPlanRepository(session)
 
 
+def get_document_repository(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> DocumentRepository:
+    """Provide `DocumentRepository` backed by the active request session."""
+    return SQLAlchemyDocumentRepository(session)
+
+
+def get_vector_store(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_app_settings)],
+) -> VectorStore:
+    """Provide app-scoped `SqliteHybridVectorStore` rooted in `VECTOR_STORE_DIR`."""
+    existing = getattr(request.app.state, "vector_store", None)
+    if existing is not None:
+        return cast(VectorStore, existing)
+    store = SqliteHybridVectorStore(settings.vector_store_dir)
+    request.app.state.vector_store = store
+    return store
+
+
 def get_weather_provider(
     request: Request,
     settings: Annotated[Settings, Depends(get_app_settings)],
@@ -194,19 +218,13 @@ def get_resolved_api_key(
         ) from None
 
 
-def get_llm_client(
+def get_optional_llm_client(
     settings: Annotated[Settings, Depends(get_app_settings)],
     resolved_key: Annotated[ResolvedApiKey, Depends(get_resolved_api_key)],
-) -> LLMClient:
-    """Provide a request-scoped `GeminiClient` bound to the resolved API key."""
+) -> LLMClient | None:
+    """Provide a request-scoped `GeminiClient` when configured, or `None` for local fallback."""
     if not resolved_key.is_configured:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "Gemini API key is not configured. Configure GEMINI_API_KEY on the server "
-                "or pass X-Gemini-Api-Key when BYOK is enabled."
-            ),
-        )
+        return None
     return GeminiClient(
         resolved_key,
         agent_model=settings.gemini_agent_model,
@@ -216,3 +234,18 @@ def get_llm_client(
         timeout_seconds=settings.gemini_timeout_seconds,
         max_retries=settings.gemini_max_retries,
     )
+
+
+def get_llm_client(
+    optional_client: Annotated[LLMClient | None, Depends(get_optional_llm_client)],
+) -> LLMClient:
+    """Provide a required `GeminiClient`, raising 503 if no API key is configured."""
+    if optional_client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Gemini API key is not configured. Configure GEMINI_API_KEY on the server "
+                "or pass X-Gemini-Api-Key when BYOK is enabled."
+            ),
+        )
+    return optional_client

@@ -12,10 +12,27 @@ PlanCategory = Literal["daily", "meeting", "event", "getaway", "transit"]
 PlanPriority = Literal["low", "medium", "high", "critical"]
 PlanStatus = Literal["scheduled", "completed", "cancelled"]
 RouteProviderName = Literal["openrouteservice", "osrm", "haversine-fallback"]
+DocumentType = Literal["pdf", "text"]
+ReservationKind = Literal[
+    "flight",
+    "train_bus",
+    "hotel",
+    "restaurant",
+    "event_ticket",
+    "insurance_policy",
+    "other",
+]
+IndexingMode = Literal["hybrid", "lexical-fallback"]
+MetadataExtractionSource = Literal["gemini", "heuristic-fallback"]
 
 DEGRADED_ROUTE_WARNING = (
     "Aviso: La información no está actualizada debido a una falla de conexión con el "
     "proveedor de rutas; la ruta, la distancia y el tiempo estimados son aproximados."
+)
+NO_DOCUMENT_EVIDENCE_RESPONSE = "no consta en tus documentos"
+DEGRADED_RAG_WARNING = (
+    "Aviso: Respuesta generada en modo local extractivo sin conexión al modelo Gemini; "
+    "el resultado se basa en coincidencia léxica y citas directas de tus documentos."
 )
 
 
@@ -227,4 +244,104 @@ class RouteEstimate(BaseModel):
     def _ensure_warning_when_degraded(self) -> RouteEstimate:
         if self.degraded and not self.warning:
             object.__setattr__(self, "warning", DEGRADED_ROUTE_WARNING)
+        return self
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Document Vault & RAG Models
+# ---------------------------------------------------------------------------
+
+
+class ExtractedTicketMetadata(BaseModel):
+    """Structured reservation/ticket fields extracted during document ingestion (`RF-05`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reservation_kind: ReservationKind = "other"
+    provider_name: str | None = Field(default=None, max_length=160)
+    event_date_iso: str | None = Field(default=None, max_length=64)
+    location_label: str | None = Field(default=None, max_length=160)
+    cancellation_policy: str | None = Field(default=None, max_length=500)
+    check_in_or_tolerance: str | None = Field(default=None, max_length=500)
+    extraction_source: MetadataExtractionSource = "heuristic-fallback"
+
+
+class VaultDocument(BaseModel):
+    """Indexed user reservation, ticket, pass, or policy document (`RF-04`, `RF-05`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    filename: str = Field(..., min_length=1, max_length=200)
+    document_type: DocumentType
+    content_type: str
+    size_bytes: int = Field(..., ge=1)
+    sha256_hash: str
+    chunk_count: int = Field(..., ge=1)
+    indexing_mode: IndexingMode
+    injection_detected: bool = False
+    metadata: ExtractedTicketMetadata = Field(default_factory=ExtractedTicketMetadata)
+    created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def _normalize_created_at(cls, value: datetime) -> datetime:
+        return ensure_utc(value)
+
+
+class DocumentChunk(BaseModel):
+    """Searchable document fragment carrying both local text and PII-redacted text."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    document_id: str
+    filename: str
+    chunk_index: int = Field(..., ge=0)
+    page_number: int | None = Field(default=None, ge=1)
+    text: str = Field(..., min_length=1)
+    redacted_text: str = Field(..., min_length=1)
+
+
+class ScoredChunk(BaseModel):
+    """Retrieved document chunk paired with hybrid/lexical relevance scores."""
+
+    model_config = ConfigDict(frozen=True)
+
+    chunk: DocumentChunk
+    score: float
+    semantic_score: float = 0.0
+    lexical_score: float = 0.0
+
+
+class DocumentCitation(BaseModel):
+    """Verifiable source citation pointing to a specific document fragment (`RF-06`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    document_id: str
+    filename: str
+    chunk_id: str
+    chunk_index: int
+    page_number: int | None = None
+    excerpt: str
+    score: float
+
+
+class RagAnswer(BaseModel):
+    """Grounded RAG answer with mandatory citations or explicit non-existence notice (`RF-06`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    answer: str
+    found_in_documents: bool
+    citations: list[DocumentCitation]
+    indexing_mode: IndexingMode
+    degraded: bool = False
+    warning: str | None = None
+
+    @model_validator(mode="after")
+    def _ensure_degraded_rag_warning(self) -> RagAnswer:
+        if self.degraded and not self.warning:
+            object.__setattr__(self, "warning", DEGRADED_RAG_WARNING)
         return self
