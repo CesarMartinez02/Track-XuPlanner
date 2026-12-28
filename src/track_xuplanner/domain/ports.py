@@ -25,6 +25,7 @@ from track_xuplanner.domain.models import (
 )
 
 ModelTier = Literal["agent", "light"]
+ToolChoiceMode = Literal["auto", "any", "none"]
 
 
 # ---------------------------------------------------------------------------
@@ -154,9 +155,101 @@ class EmbeddingResult:
     latency_ms: float
 
 
+@dataclass(frozen=True, slots=True)
+class ToolDefinition:
+    """Typed declaration of an allowlisted function tool exposed to Gemini Interactions API."""
+
+    name: str
+    description: str
+    parameters_json_schema: dict[str, Any]
+
+    def to_interaction_tool_param(self) -> dict[str, Any]:
+        """Serialize declaration to Interactions API `Function` tool schema."""
+        return {
+            "type": "function",
+            "name": self.name,
+            "description": self.description,
+            "parameters": self.parameters_json_schema,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LLMToolCall:
+    """Normalized `function_call` step requested by the model."""
+
+    call_id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class LLMToolResult:
+    """Sanitized result of executing an allowlisted local tool."""
+
+    call_id: str
+    name: str
+    result_json: str
+    is_error: bool = False
+
+    def to_interaction_step_param(self) -> dict[str, Any]:
+        """Serialize result to Interactions API `FunctionResultStepParam` dictionary."""
+        return {
+            "type": "function_result",
+            "call_id": self.call_id,
+            "name": self.name,
+            "result": self.result_json,
+            "is_error": self.is_error,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LLMInteractionTurn:
+    """Result of a stateless (`store=False`) model interaction turn with optional tool calls."""
+
+    text: str
+    tool_calls: tuple[LLMToolCall, ...]
+    raw_steps: tuple[dict[str, Any], ...]
+    model: str
+    latency_ms: float
+    stored: bool
+    usage: TokenUsage = field(default_factory=TokenUsage)
+
+    @property
+    def has_tool_calls(self) -> bool:
+        """Return True when the model requested one or more function calls."""
+        return bool(self.tool_calls)
+
+
+def build_user_input_step(text: str) -> dict[str, Any]:
+    """Create a stateless Interactions API `user_input` step dictionary."""
+    if not text.strip():
+        raise ValueError("User input step text cannot be empty.")
+    return {
+        "type": "user_input",
+        "content": [{"type": "text", "text": text}],
+    }
+
+
+def build_stateless_continuation_input(
+    prior_input_steps: Sequence[dict[str, Any]],
+    model_turn: LLMInteractionTurn,
+    tool_results: Sequence[LLMToolResult],
+) -> list[dict[str, Any]]:
+    """Assemble stateless multi-turn history without server-side `previous_interaction_id`."""
+    if not prior_input_steps:
+        raise ValueError("prior_input_steps must contain at least the initial user_input step.")
+    if not tool_results:
+        raise ValueError("tool_results cannot be empty when continuing a tool-calling turn.")
+
+    history: list[dict[str, Any]] = list(prior_input_steps)
+    history.extend(model_turn.raw_steps)
+    history.extend(res.to_interaction_step_param() for res in tool_results)
+    return history
+
+
 @runtime_checkable
 class LLMClient(Protocol):
-    """Port interface for LLM text generation and vector embeddings."""
+    """Port interface for LLM text generation, stateless tool calling, and vector embeddings."""
 
     async def generate_text(
         self,
@@ -167,6 +260,20 @@ class LLMClient(Protocol):
         max_output_tokens: int | None = None,
     ) -> LLMGenerationResult:
         """Execute a privacy-safe interaction against the configured LLM tier."""
+        ...
+
+    async def run_interaction_turn(
+        self,
+        input_payload: str | Sequence[dict[str, Any]],
+        *,
+        tier: ModelTier = "agent",
+        system_instruction: str | None = None,
+        tools: Sequence[ToolDefinition] | None = None,
+        response_json_schema: dict[str, Any] | None = None,
+        tool_choice: ToolChoiceMode | None = None,
+        max_output_tokens: int | None = None,
+    ) -> LLMInteractionTurn:
+        """Execute a stateless (`store=False`) agentic turn supporting tools and JSON schema."""
         ...
 
     async def embed_texts(

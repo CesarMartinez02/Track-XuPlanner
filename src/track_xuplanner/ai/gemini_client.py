@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -19,11 +20,15 @@ from track_xuplanner.domain.ports import (
     EmbeddingResult,
     LLMAuthenticationError,
     LLMGenerationResult,
+    LLMInteractionTurn,
     LLMProviderError,
     LLMRateLimitError,
     LLMTimeoutError,
+    LLMToolCall,
     ModelTier,
     TokenUsage,
+    ToolChoiceMode,
+    ToolDefinition,
 )
 
 logger = logging.getLogger(__name__)
@@ -117,6 +122,92 @@ def _extract_token_usage(interaction: Any) -> TokenUsage:
         thought_tokens=int(getattr(usage, "total_thought_tokens", 0) or 0),
         total_tokens=int(getattr(usage, "total_tokens", 0) or 0),
     )
+
+
+def _coerce_arguments_dict(raw_args: Any) -> dict[str, Any]:
+    """Normalize `FunctionCallStep.arguments` into a plain dictionary."""
+    if raw_args is None:
+        return {}
+    if isinstance(raw_args, Mapping):
+        return dict(raw_args)
+    if isinstance(raw_args, str) and raw_args.strip():
+        parsed = json.loads(raw_args)
+        if isinstance(parsed, dict):
+            return parsed
+    raise LLMProviderError(
+        "Gemini returned malformed non-object arguments in function_call step.",
+        status_code=502,
+        retryable=False,
+    )
+
+
+def _extract_steps_and_tool_calls(
+    interaction: Any,
+    *,
+    fallback_text: str,
+) -> tuple[tuple[LLMToolCall, ...], tuple[dict[str, Any], ...]]:
+    """Extract normalized `LLMToolCall` items and stateless replay dicts from steps."""
+    raw_steps_obj = getattr(interaction, "steps", None)
+    if not raw_steps_obj:
+        if fallback_text:
+            synthesized = (
+                {
+                    "type": "model_output",
+                    "content": [{"type": "text", "text": fallback_text}],
+                },
+            )
+            return (), synthesized
+        return (), ()
+
+    tool_calls: list[LLMToolCall] = []
+    serialized_steps: list[dict[str, Any]] = []
+
+    for idx, step in enumerate(raw_steps_obj):
+        step_dict: dict[str, Any]
+        model_dump = getattr(step, "model_dump", None)
+        if callable(model_dump):
+            dumped = model_dump(exclude_none=True)
+            step_dict = dict(dumped) if isinstance(dumped, Mapping) else {}
+        elif isinstance(step, Mapping):
+            step_dict = dict(step)
+        else:
+            step_type = str(getattr(step, "type", "") or "")
+            step_dict = {"type": step_type}
+            for attr in ("id", "name", "arguments", "content"):
+                val = getattr(step, attr, None)
+                if val is not None:
+                    step_dict[attr] = val
+
+        step_type_val = str(step_dict.get("type") or getattr(step, "type", "") or "")
+        if step_type_val == "function_call":
+            raw_id = step_dict.get("id") or getattr(step, "id", None)
+            call_id = str(raw_id) if raw_id else f"call_{idx}"
+            fn_name = str(step_dict.get("name") or getattr(step, "name", "") or "").strip()
+            raw_args = (
+                step_dict["arguments"]
+                if "arguments" in step_dict
+                else getattr(step, "arguments", None)
+            )
+            args_dict = _coerce_arguments_dict(raw_args)
+            tool_calls.append(
+                LLMToolCall(
+                    call_id=call_id,
+                    name=fn_name,
+                    arguments=args_dict,
+                )
+            )
+            serialized_steps.append(
+                {
+                    "type": "function_call",
+                    "id": call_id,
+                    "name": fn_name,
+                    "arguments": args_dict,
+                }
+            )
+        elif step_dict.get("type"):
+            serialized_steps.append(step_dict)
+
+    return tuple(tool_calls), tuple(serialized_steps)
 
 
 class GeminiClient:
@@ -229,25 +320,72 @@ class GeminiClient:
         max_output_tokens: int | None = None,
     ) -> LLMGenerationResult:
         """Execute a stateless/privacy-safe Gemini interaction (`store=False` by default)."""
-        if isinstance(prompt, str) and not prompt.strip():
-            raise ValueError("prompt cannot be empty.")
-        if isinstance(prompt, list) and not prompt:
-            raise ValueError("prompt turn list cannot be empty.")
+        turn = await self.run_interaction_turn(
+            prompt,
+            tier=tier,
+            system_instruction=system_instruction,
+            max_output_tokens=max_output_tokens,
+        )
+        return LLMGenerationResult(
+            text=turn.text,
+            model=turn.model,
+            latency_ms=turn.latency_ms,
+            stored=turn.stored,
+            usage=turn.usage,
+        )
+
+    async def run_interaction_turn(
+        self,
+        input_payload: str | Sequence[dict[str, Any]],
+        *,
+        tier: ModelTier = "agent",
+        system_instruction: str | None = None,
+        tools: Sequence[ToolDefinition] | None = None,
+        response_json_schema: dict[str, Any] | None = None,
+        tool_choice: ToolChoiceMode | None = None,
+        max_output_tokens: int | None = None,
+    ) -> LLMInteractionTurn:
+        """Execute a stateless (`store=False`) turn supporting function tools and JSON schema."""
+        if isinstance(input_payload, str):
+            if not input_payload.strip():
+                raise ValueError("prompt cannot be empty.")
+            normalized_input: str | list[dict[str, Any]] = input_payload
+        else:
+            step_list = list(input_payload)
+            if not step_list:
+                raise ValueError("prompt turn list cannot be empty.")
+            normalized_input = step_list
 
         raw_key = self._api_key.require_secret_value()
         model_name = self._select_model(tier)
 
         request_kwargs: dict[str, Any] = {
             "model": model_name,
-            "input": prompt,
+            "input": normalized_input,
             "store": self._store_interactions,
         }
         if system_instruction:
             request_kwargs["system_instruction"] = system_instruction
+
+        if tools:
+            request_kwargs["tools"] = [tool.to_interaction_tool_param() for tool in tools]
+
+        if response_json_schema is not None:
+            request_kwargs["response_format"] = {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": response_json_schema,
+            }
+
+        gen_config: dict[str, Any] = {}
         if max_output_tokens is not None:
             if max_output_tokens <= 0:
                 raise ValueError("max_output_tokens must be greater than zero.")
-            request_kwargs["generation_config"] = {"max_output_tokens": max_output_tokens}
+            gen_config["max_output_tokens"] = max_output_tokens
+        if tool_choice is not None:
+            gen_config["tool_choice"] = tool_choice
+        if gen_config:
+            request_kwargs["generation_config"] = gen_config
 
         started = time.perf_counter()
 
@@ -267,17 +405,25 @@ class GeminiClient:
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
         output_text = getattr(interaction, "output_text", None) or ""
         usage = _extract_token_usage(interaction)
+        tool_calls, raw_steps = _extract_steps_and_tool_calls(
+            interaction,
+            fallback_text=output_text,
+        )
 
         logger.info(
-            "Gemini interaction completed (model=%s, store=%s, total_tokens=%d, latency_ms=%.2f)",
+            "Gemini interaction completed (model=%s, store=%s, tool_calls=%d, "
+            "total_tokens=%d, latency_ms=%.2f)",
             model_name,
             self._store_interactions,
+            len(tool_calls),
             usage.total_tokens,
             elapsed_ms,
         )
 
-        return LLMGenerationResult(
+        return LLMInteractionTurn(
             text=output_text,
+            tool_calls=tool_calls,
+            raw_steps=raw_steps,
             model=model_name,
             latency_ms=elapsed_ms,
             stored=self._store_interactions,

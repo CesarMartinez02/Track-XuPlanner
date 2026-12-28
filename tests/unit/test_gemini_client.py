@@ -18,6 +18,10 @@ from track_xuplanner.domain.ports import (
     LLMProviderError,
     LLMRateLimitError,
     LLMTimeoutError,
+    LLMToolResult,
+    ToolDefinition,
+    build_stateless_continuation_input,
+    build_user_input_step,
 )
 
 FAKE_KEY = "UnitGeminiKey_ValidForMockTests12345"  # pragma: allowlist secret
@@ -32,9 +36,18 @@ class _FakeUsage:
 
 
 @dataclass
+class _FakeFunctionCallStep:
+    id: str
+    name: str
+    arguments: Any
+    type: str = "function_call"
+
+
+@dataclass
 class _FakeInteraction:
     output_text: str = "Sal a las 08:15 con paraguas."
     usage: _FakeUsage | None = None
+    steps: list[Any] | None = None
 
 
 @dataclass
@@ -312,3 +325,146 @@ async def test_gemini_client_embed_texts_and_input_validation() -> None:
         GeminiClient(_resolved_key(), timeout_seconds=0)
     with pytest.raises(ValueError):
         GeminiClient(_resolved_key(), max_retries=-1)
+
+
+async def test_gemini_client_stateless_tool_calling_and_structured_output() -> None:
+    weather_tool = ToolDefinition(
+        name="get_weather_forecast",
+        description="Query hourly weather forecast by location alias.",
+        parameters_json_schema={
+            "type": "object",
+            "properties": {"location_alias": {"type": "string"}},
+            "required": ["location_alias"],
+        },
+    )
+    output_schema = {
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+    }
+
+    turn1_interaction = _FakeInteraction(
+        output_text="",
+        usage=_FakeUsage(total_tokens=42),
+        steps=[
+            _FakeFunctionCallStep(
+                id="call_weather_1",
+                name="get_weather_forecast",
+                arguments='{"location_alias": "Oficina"}',
+            )
+        ],
+    )
+    turn2_interaction = _FakeInteraction(
+        output_text='{"answer": "Lloverá a las 09:00 cerca de Oficina; sal 15 min antes."}',
+        usage=_FakeUsage(total_tokens=65),
+        steps=[
+            {
+                "type": "model_output",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            '{"answer": "Lloverá a las 09:00 cerca de Oficina; sal 15 min antes."}'
+                        ),
+                    }
+                ],
+            }
+        ],
+    )
+
+    interactions = _FakeInteractionsResource([turn1_interaction, turn2_interaction])
+    models = _FakeModelsResource([])
+    client = GeminiClient(
+        _resolved_key(),
+        sdk_client_factory=lambda _k, _t: _FakeSdkClient(interactions, models),
+        sleep_func=_instant_sleep,
+    )
+
+    initial_steps = [build_user_input_step("¿Lloverá al llegar a Oficina?")]
+    turn1 = await client.run_interaction_turn(
+        initial_steps,
+        tools=[weather_tool],
+        tool_choice="auto",
+        max_output_tokens=400,
+    )
+
+    assert turn1.has_tool_calls is True
+    assert turn1.stored is False
+    assert len(turn1.tool_calls) == 1
+    assert turn1.tool_calls[0].call_id == "call_weather_1"
+    assert turn1.tool_calls[0].name == "get_weather_forecast"
+    assert turn1.tool_calls[0].arguments == {"location_alias": "Oficina"}
+
+    first_req = interactions.calls[0]
+    assert first_req["store"] is False
+    assert "previous_interaction_id" not in first_req
+    assert first_req["tools"] == [weather_tool.to_interaction_tool_param()]
+    assert first_req["generation_config"] == {"max_output_tokens": 400, "tool_choice": "auto"}
+
+    # Build stateless continuation turn without server-side session storage
+    next_input = build_stateless_continuation_input(
+        initial_steps,
+        turn1,
+        [
+            LLMToolResult(
+                call_id="call_weather_1",
+                name="get_weather_forecast",
+                result_json='{"is_rain_risk": true, "precipitation_probability": 80}',
+            )
+        ],
+    )
+    assert len(next_input) == 3
+    assert next_input[0]["type"] == "user_input"
+    assert next_input[1]["type"] == "function_call"
+    assert next_input[2]["type"] == "function_result"
+
+    turn2 = await client.run_interaction_turn(
+        next_input,
+        tools=[weather_tool],
+        response_json_schema=output_schema,
+    )
+    assert turn2.has_tool_calls is False
+    assert "Oficina" in turn2.text
+
+    second_req = interactions.calls[1]
+    assert second_req["store"] is False
+    assert "previous_interaction_id" not in second_req
+    assert second_req["response_format"] == {
+        "type": "text",
+        "mime_type": "application/json",
+        "schema": output_schema,
+    }
+
+
+async def test_stateless_helpers_and_malformed_tool_args_validation() -> None:
+    with pytest.raises(ValueError):
+        build_user_input_step("   ")
+    with pytest.raises(ValueError):
+        build_stateless_continuation_input(
+            [],
+            await GeminiClient(
+                _resolved_key(),
+                sdk_client_factory=lambda _k, _t: _FakeSdkClient(
+                    _FakeInteractionsResource([_FakeInteraction(output_text="ok")]),
+                    _FakeModelsResource([]),
+                ),
+                sleep_func=_instant_sleep,
+            ).run_interaction_turn("hola"),
+            [],
+        )
+
+    bad_step_interaction = _FakeInteraction(
+        output_text="",
+        steps=[_FakeFunctionCallStep(id="c1", name="bad_fn", arguments='["not_a_dict"]')],
+    )
+    bad_client = GeminiClient(
+        _resolved_key(),
+        max_retries=0,
+        sdk_client_factory=lambda _k, _t: _FakeSdkClient(
+            _FakeInteractionsResource([bad_step_interaction]),
+            _FakeModelsResource([]),
+        ),
+        sleep_func=_instant_sleep,
+    )
+    with pytest.raises(LLMProviderError, match="malformed non-object arguments"):
+        await bad_client.run_interaction_turn("ejecuta tool")

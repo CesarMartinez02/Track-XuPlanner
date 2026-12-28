@@ -312,7 +312,7 @@ class SqliteHybridVectorStore:
         top_k: int = 4,
         document_ids: Sequence[str] | None = None,
     ) -> list[ScoredChunk]:
-        """Rank chunks using Hybrid RRF (BM25 + cosine) when vectors exist, or pure BM25 fallback."""
+        """Rank chunks using Hybrid RRF (BM25 + cosine) when vectors exist, or BM25 fallback."""
         await self._ensure_schema()
         safe_k = max(1, min(top_k, 20))
         allowed_docs = set(document_ids) if document_ids else None
@@ -324,11 +324,7 @@ class SqliteHybridVectorStore:
             )
             all_rows = await cursor.fetchall()
 
-        rows = [
-            row
-            for row in all_rows
-            if allowed_docs is None or str(row[1]) in allowed_docs
-        ]
+        rows = [row for row in all_rows if allowed_docs is None or str(row[1]) in allowed_docs]
 
         if not rows:
             return []
@@ -349,7 +345,7 @@ class SqliteHybridVectorStore:
             )
             chunks.append(chunk)
             blobs.append((row[7], float(row[8]) if row[8] is not None else 0.0))
-            # Tokenize on local text + filename so queries matching ticket names or terms hit cleanly
+            # Tokenize local text + filename so queries matching ticket names hit cleanly
             tokenized_docs.append(tokenize_for_bm25(f"{chunk.filename} {chunk.text}"))
 
         query_tokens = tokenize_for_bm25(query_text)
@@ -392,7 +388,11 @@ class SqliteHybridVectorStore:
             reverse=True,
         )
         sem_order = sorted(
-            (idx for idx in range(len(chunks)) if semantic_scores[idx] >= self._min_semantic_threshold),
+            (
+                idx
+                for idx in range(len(chunks))
+                if semantic_scores[idx] >= self._min_semantic_threshold
+            ),
             key=lambda i: semantic_scores[i],
             reverse=True,
         )
@@ -444,10 +444,7 @@ class SqliteHybridVectorStore:
 
         term_freqs = [Counter(doc) for doc in tokenized_docs]
         unique_q = list(dict.fromkeys(query_tokens))
-        doc_freqs = {
-            term: sum(1 for tf in term_freqs if term in tf)
-            for term in unique_q
-        }
+        doc_freqs = {term: sum(1 for tf in term_freqs if term in tf) for term in unique_q}
 
         k1 = 1.5
         b = 0.75
