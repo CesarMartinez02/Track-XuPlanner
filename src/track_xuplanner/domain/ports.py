@@ -13,9 +13,11 @@ from track_xuplanner.domain.models import (
     IndexingMode,
     MobilityPreference,
     Plan,
+    PlanActionProposal,
     PlanCategory,
     PlanPriority,
     PlanStatus,
+    ProposalStatus,
     RouteEstimate,
     SavedLocation,
     ScoredChunk,
@@ -63,6 +65,14 @@ class UnsupportedMediaTypeError(DocumentVaultError):
 
 class InvalidUploadError(DocumentVaultError):
     """Raised when an uploaded file is empty, malformed, encrypted, or unsafe (`RSEC-08`)."""
+
+
+class UnauthorizedToolError(DomainError):
+    """Raised when an agent attempts to execute a tool outside the allowlist (`RSEC-10`)."""
+
+
+class RateLimitExceededError(DomainError):
+    """Raised when a client exceeds `RATE_LIMIT_PER_MINUTE` on AI endpoints (`RSEC-11`)."""
 
 
 # ---------------------------------------------------------------------------
@@ -437,6 +447,28 @@ class VectorStore(Protocol):
     ) -> list[ScoredChunk]: ...
 
     async def delete_by_document_id(self, document_id: str) -> None: ...
+
+
+@runtime_checkable
+class ActionProposalRepository(Protocol):
+    """Repository port for Human-in-the-Loop plan modification proposals (`RF-11`)."""
+
+    async def create(self, proposal: PlanActionProposal) -> PlanActionProposal: ...
+
+    async def get_by_id(self, proposal_id: str) -> PlanActionProposal | None: ...
+
+    async def list_proposals(
+        self,
+        *,
+        status: ProposalStatus | None = None,
+    ) -> list[PlanActionProposal]: ...
+
+    async def resolve(
+        self,
+        proposal_id: str,
+        *,
+        status: Literal["confirmed", "rejected"],
+    ) -> PlanActionProposal: ...
 
 
 # ---------------------------------------------------------------------------

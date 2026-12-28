@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from pydantic import ValidationError
 from sqlalchemy import func, or_, select
@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from track_xuplanner.adapters.db.orm_models import (
     MobilityPreferenceORM,
+    PlanActionProposalORM,
     PlanORM,
     SavedLocationORM,
     VaultDocumentORM,
@@ -22,9 +23,13 @@ from track_xuplanner.domain.models import (
     IndexingMode,
     MobilityPreference,
     Plan,
+    PlanActionProposal,
     PlanCategory,
     PlanPriority,
     PlanStatus,
+    ProposalActionKind,
+    ProposalStatus,
+    ProposedPlanChanges,
     SavedLocation,
     TransportMode,
     VaultDocument,
@@ -540,3 +545,76 @@ class SQLAlchemyDocumentRepository:
         await self._session.delete(row)
         await self._session.commit()
         return storage_filename
+
+
+def _proposal_to_domain(row: PlanActionProposalORM) -> PlanActionProposal:
+    changes = ProposedPlanChanges.model_validate_json(row.changes_json)
+    return PlanActionProposal(
+        id=row.id,
+        plan_id=row.plan_id,
+        action_kind=cast(ProposalActionKind, row.action_kind),
+        summary=row.summary,
+        changes=changes,
+        status=cast(ProposalStatus, row.status),
+        created_at=ensure_utc(row.created_at),
+        resolved_at=ensure_utc(row.resolved_at) if row.resolved_at is not None else None,
+    )
+
+
+class SQLAlchemyActionProposalRepository:
+    """Async repository for Human-in-the-Loop plan modification proposals (`RF-11`)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def create(self, proposal: PlanActionProposal) -> PlanActionProposal:
+        row = PlanActionProposalORM(
+            id=proposal.id,
+            plan_id=proposal.plan_id,
+            action_kind=proposal.action_kind,
+            summary=proposal.summary,
+            changes_json=proposal.changes.model_dump_json(),
+            status=proposal.status,
+            created_at=proposal.created_at,
+            resolved_at=proposal.resolved_at,
+        )
+        self._session.add(row)
+        await self._session.commit()
+        return proposal
+
+    async def get_by_id(self, proposal_id: str) -> PlanActionProposal | None:
+        stmt = select(PlanActionProposalORM).where(PlanActionProposalORM.id == proposal_id)
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        return _proposal_to_domain(row) if row is not None else None
+
+    async def list_proposals(
+        self,
+        *,
+        status: ProposalStatus | None = None,
+    ) -> list[PlanActionProposal]:
+        stmt = select(PlanActionProposalORM)
+        if status is not None:
+            stmt = stmt.where(PlanActionProposalORM.status == status)
+        stmt = stmt.order_by(PlanActionProposalORM.created_at.desc())
+        rows = (await self._session.execute(stmt)).scalars().all()
+        return [_proposal_to_domain(row) for row in rows]
+
+    async def resolve(
+        self,
+        proposal_id: str,
+        *,
+        status: Literal["confirmed", "rejected"],
+    ) -> PlanActionProposal:
+        stmt = select(PlanActionProposalORM).where(PlanActionProposalORM.id == proposal_id)
+        row = (await self._session.execute(stmt)).scalar_one_or_none()
+        if row is None:
+            raise EntityNotFoundError(f"Action proposal '{proposal_id}' was not found.")
+        if row.status != "pending":
+            raise EntityConflictError(
+                f"Action proposal '{proposal_id}' was already resolved with status '{row.status}'."
+            )
+
+        row.status = status
+        row.resolved_at = datetime.now(UTC)
+        await self._session.commit()
+        return _proposal_to_domain(row)

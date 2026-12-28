@@ -10,6 +10,7 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from track_xuplanner.adapters.db.repositories import (
+    SQLAlchemyActionProposalRepository,
     SQLAlchemyDocumentRepository,
     SQLAlchemyLocationRepository,
     SQLAlchemyPlanRepository,
@@ -33,6 +34,7 @@ from track_xuplanner.core.security import (
     resolve_gemini_api_key,
 )
 from track_xuplanner.domain.ports import (
+    ActionProposalRepository,
     DocumentRepository,
     LLMClient,
     LocationRepository,
@@ -148,6 +150,13 @@ def get_document_repository(
 ) -> DocumentRepository:
     """Provide `DocumentRepository` backed by the active request session."""
     return SQLAlchemyDocumentRepository(session)
+
+
+def get_action_proposal_repository(
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ActionProposalRepository:
+    """Provide `ActionProposalRepository` backed by the active request session."""
+    return SQLAlchemyActionProposalRepository(session)
 
 
 def get_vector_store(

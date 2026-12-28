@@ -24,6 +24,15 @@ ReservationKind = Literal[
 ]
 IndexingMode = Literal["hybrid", "lexical-fallback"]
 MetadataExtractionSource = Literal["gemini", "heuristic-fallback"]
+DisruptionType = Literal["rain", "delay", "schedule_conflict", "other"]
+ProposalStatus = Literal["pending", "confirmed", "rejected"]
+ProposalActionKind = Literal["reschedule_plan", "change_transport_mode", "cancel_plan"]
+CopilotIntent = Literal[
+    "daily_planning",
+    "disruption_replan",
+    "document_qa",
+    "general_logistics",
+]
 
 DEGRADED_ROUTE_WARNING = (
     "Aviso: La información no está actualizada debido a una falla de conexión con el "
@@ -33,6 +42,11 @@ NO_DOCUMENT_EVIDENCE_RESPONSE = "no consta en tus documentos"
 DEGRADED_RAG_WARNING = (
     "Aviso: Respuesta generada en modo local extractivo sin conexión al modelo Gemini; "
     "el resultado se basa en coincidencia léxica y citas directas de tus documentos."
+)
+DEGRADED_AGENT_WARNING = (
+    "Aviso: Respuesta generada por el planificador determinista local de respaldo "
+    "(sin conexión al modelo Gemini); las opciones combinan agenda, clima, rutas "
+    "y documentos locales."
 )
 
 
@@ -345,3 +359,125 @@ class RagAnswer(BaseModel):
         if self.degraded and not self.warning:
             object.__setattr__(self, "warning", DEGRADED_RAG_WARNING)
         return self
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: Mobility Agent, Disruption Options & Human-in-the-Loop Models
+# ---------------------------------------------------------------------------
+
+
+class ProposedPlanChanges(BaseModel):
+    """Candidate plan modifications held pending explicit user confirmation (`RF-11`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    start_at: datetime | None = None
+    end_at: datetime | None = None
+    transport_mode: TransportMode | None = None
+    status: PlanStatus | None = None
+    notes_append: str | None = Field(default=None, max_length=300)
+
+    @field_validator("start_at", "end_at")
+    @classmethod
+    def _normalize_optional_dt(cls, value: datetime | None) -> datetime | None:
+        return ensure_utc(value) if value is not None else None
+
+
+class PlanActionProposal(BaseModel):
+    """Persisted Human-in-the-Loop proposal to modify an agenda plan (`RF-11`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    plan_id: str
+    action_kind: ProposalActionKind
+    summary: str = Field(..., min_length=3, max_length=300)
+    changes: ProposedPlanChanges
+    status: ProposalStatus = "pending"
+    created_at: datetime
+    resolved_at: datetime | None = None
+
+    @field_validator("created_at")
+    @classmethod
+    def _normalize_created(cls, value: datetime) -> datetime:
+        return ensure_utc(value)
+
+    @field_validator("resolved_at")
+    @classmethod
+    def _normalize_resolved(cls, value: datetime | None) -> datetime | None:
+        return ensure_utc(value) if value is not None else None
+
+
+class MobilityOption(BaseModel):
+    """Structured actionable alternative returned for commute or disruption decisions (`RF-10`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    option_id: str = Field(..., min_length=1, max_length=32)
+    title: str = Field(..., min_length=3, max_length=160)
+    recommended_departure_at: datetime | None = None
+    transport_mode: TransportMode | None = None
+    estimated_duration_minutes: float | None = Field(default=None, ge=0.0)
+    pros: list[str] = Field(default_factory=list)
+    cons: list[str] = Field(default_factory=list)
+    detected_constraints: list[str] = Field(default_factory=list)
+    proposal_id: str | None = None
+
+    @field_validator("recommended_departure_at")
+    @classmethod
+    def _normalize_departure(cls, value: datetime | None) -> datetime | None:
+        return ensure_utc(value) if value is not None else None
+
+
+class ToolInvocationMetric(BaseModel):
+    """Sanitized execution telemetry for a single agent tool invocation (`RNF-04`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tool_name: str
+    latency_ms: float = Field(..., ge=0.0)
+    succeeded: bool
+    degraded: bool = False
+
+
+class AgentExecutionTrace(BaseModel):
+    """Sanitized observability summary for an entire agent run (`RNF-04`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    trace_id: str
+    prompt_version: str
+    tools_invoked: list[ToolInvocationMetric] = Field(default_factory=list)
+    steps_taken: int = Field(default=1, ge=1)
+    total_tokens: int = Field(default=0, ge=0)
+    total_latency_ms: float = Field(default=0.0, ge=0.0)
+
+
+class CopilotResponse(BaseModel):
+    """Structured response returned by the mobility and disruptions copilot (`RF-09..11`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    intent: CopilotIntent
+    answer: str
+    options: list[MobilityOption] = Field(default_factory=list)
+    citations: list[DocumentCitation] = Field(default_factory=list)
+    pending_proposals: list[PlanActionProposal] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    degraded: bool = False
+    trace: AgentExecutionTrace
+
+    @model_validator(mode="after")
+    def _ensure_degraded_warning_present(self) -> CopilotResponse:
+        if self.degraded and not self.warnings:
+            object.__setattr__(self, "warnings", [DEGRADED_AGENT_WARNING])
+        return self
+
+
+class ProposalResolutionResult(BaseModel):
+    """Outcome of confirming or rejecting a Human-in-the-Loop plan action proposal (`RF-11`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    proposal: PlanActionProposal
+    updated_plan: Plan | None = None

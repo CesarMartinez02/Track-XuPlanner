@@ -149,12 +149,12 @@ El proyecto soportará **dos modos seguros** (sin almacenar ni registrar nunca l
 - [x] Pipeline RAG sobre almacén híbrido SQLite (`gemini-embedding-001` coseno + BM25 con *Reciprocal Rank Fusion*, *lazy backfill* y fallback extractivo local con citas obligatorias al fragmento fuente).
 - [x] Implementación de `pii_redactor.py` (enmascaramiento reversible de direcciones, teléfonos, correos, documentos de identidad y códigos de reserva) e `injection_guard.py`.
 
-### Fase 4 — Agente Orquestador y Prompt Registry
-- Prompt Registry versionado en `prompts/*.yaml`.
-- Orquestador agéntico con *tool calling* controlado (máximo de pasos, *allowlist* de herramientas, salidas estructuradas con Pydantic) para:
-  - Planificación de salida diaria según clima y ruta.
-  - Re-planificación ante disrupciones (lluvia, retraso, choque de horarios).
-  - Consultas sobre reservas/entradas con respaldo documental.
+### Fase 4 — Agente Orquestador y Prompt Registry *(Completada)*
+- [x] Prompt Registry versionado en `prompts/*.yaml` (`ticket_extractor@v1`, `rag_qa@v1`, `mobility_agent@v1`) con validación estricta de esquemas y variables.
+- [x] Orquestador agéntico con *tool calling* stateless (`store=False`), *allowlist* cerrada de herramientas de solo lectura, límite de iteraciones, planificador determinista de respaldo sin API key y confirmación *Human-in-the-Loop* persistida en SQLite (`plan_action_proposals`) para:
+  - Planificación de salida diaria según clima y ruta (`/api/v1/assistant/query`).
+  - Re-planificación ante disrupciones devolviendo 2 a 3 opciones accionables estructuradas (`/api/v1/assistant/disruptions`).
+  - Confirmación o rechazo explícito de modificaciones sobre la agenda (`/api/v1/assistant/actions/{proposal_id}/confirm`) y *rate limiting* por ventana deslizante.
 
 ### Fase 5 — Evaluaciones (Evals) y Observabilidad
 - Suite de evaluación en `evals/` con *golden dataset* sintético (20–30 casos): precisión de *tool calling*, *groundedness* (cero alucinaciones de horarios/políticas), cumplimiento de preferencias y prueba de no-fuga de PII.
