@@ -17,6 +17,7 @@ from track_xuplanner.api.deps import (
     get_app_settings,
     get_document_repository,
     get_location_repository,
+    get_observability_registry,
     get_optional_llm_client,
     get_plan_repository,
     get_preference_repository,
@@ -25,6 +26,7 @@ from track_xuplanner.api.deps import (
     get_weather_provider,
 )
 from track_xuplanner.core.config import Settings
+from track_xuplanner.core.observability import ObservabilityRegistry
 from track_xuplanner.domain.models import (
     CopilotResponse,
     DisruptionType,
@@ -125,6 +127,7 @@ def _build_orchestrator(
     route_provider: RouteProvider,
     llm_client: LLMClient | None,
     known_addresses: list[str],
+    observability: ObservabilityRegistry,
 ) -> MobilityAgentOrchestrator:
     rag_retriever = HybridRagRetriever(
         vector_store=vector_store,
@@ -132,6 +135,7 @@ def _build_orchestrator(
         enable_pii_redaction=settings.enable_pii_redaction,
         known_addresses=known_addresses,
         llm_client=llm_client,
+        observability=observability,
     )
     return MobilityAgentOrchestrator(
         location_repo=location_repo,
@@ -142,6 +146,7 @@ def _build_orchestrator(
         route_provider=route_provider,
         rag_retriever=rag_retriever,
         llm_client=llm_client,
+        observability=observability,
         enable_pii_redaction=settings.enable_pii_redaction,
     )
 
@@ -164,6 +169,7 @@ async def query_assistant(
     weather_provider: Annotated[WeatherProvider, Depends(get_weather_provider)],
     route_provider: Annotated[RouteProvider, Depends(get_route_provider)],
     llm_client: Annotated[LLMClient | None, Depends(get_optional_llm_client)],
+    observability: Annotated[ObservabilityRegistry, Depends(get_observability_registry)],
 ) -> CopilotResponse:
     """Execute a bounded read-only agent loop (or deterministic fallback) (`RF-09`)."""
     known_addrs = [
@@ -181,6 +187,7 @@ async def query_assistant(
         route_provider=route_provider,
         llm_client=llm_client,
         known_addresses=known_addrs,
+        observability=observability,
     )
     return await orchestrator.query(
         payload.question,
@@ -206,6 +213,7 @@ async def analyze_disruption(
     weather_provider: Annotated[WeatherProvider, Depends(get_weather_provider)],
     route_provider: Annotated[RouteProvider, Depends(get_route_provider)],
     llm_client: Annotated[LLMClient | None, Depends(get_optional_llm_client)],
+    observability: Annotated[ObservabilityRegistry, Depends(get_observability_registry)],
 ) -> CopilotResponse:
     """Combine agenda, weather, routing, and RAG rules into 2-3 HITL options (`RF-10`)."""
     known_addrs = [
@@ -223,6 +231,7 @@ async def analyze_disruption(
         route_provider=route_provider,
         llm_client=llm_client,
         known_addresses=known_addrs,
+        observability=observability,
     )
     return await orchestrator.handle_disruption(
         disruption_type=payload.disruption_type,
@@ -263,6 +272,7 @@ async def confirm_action_proposal(
     vector_store: Annotated[VectorStore, Depends(get_vector_store)],
     weather_provider: Annotated[WeatherProvider, Depends(get_weather_provider)],
     route_provider: Annotated[RouteProvider, Depends(get_route_provider)],
+    observability: Annotated[ObservabilityRegistry, Depends(get_observability_registry)],
 ) -> ProposalResolutionResult:
     """Apply (`approved=true`) or discard (`approved=false`) a pending HITL proposal (`RF-11`)."""
     orchestrator = _build_orchestrator(
@@ -277,6 +287,7 @@ async def confirm_action_proposal(
         route_provider=route_provider,
         llm_client=None,
         known_addresses=[],
+        observability=observability,
     )
     return await orchestrator.resolve_action_proposal(
         proposal_id,

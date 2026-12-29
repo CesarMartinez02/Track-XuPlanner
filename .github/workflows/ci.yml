@@ -1,4 +1,4 @@
-name: CI — Quality, Security & Tests
+name: CI — Quality, Security, Tests & AI Evals
 
 on:
   push:
@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  quality-and-security:
-    name: Lint, Typecheck, Security & Unit/Integration Tests
+  quality-security-and-evals:
+    name: Lint, Typecheck, Security, Pytest & AI Ops Evals
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -42,17 +42,23 @@ jobs:
 
       - name: Lint and format check (Ruff)
         run: |
-          ruff check src tests
-          ruff format --check src tests
+          ruff check src tests evals
+          ruff format --check src tests evals
 
       - name: Static type checking (Mypy strict)
-        run: mypy src tests
+        run: mypy src tests evals
 
       - name: Static application security testing (Bandit)
-        run: bandit -c pyproject.toml -r src
+        run: bandit -c pyproject.toml -r src evals
 
       - name: Run unit, integration, and security test suites (Pytest)
         env:
           APP_ENV: test
           GEMINI_STORE_INTERACTIONS: "false"
         run: pytest
+
+      - name: Run AI Ops evaluation suite & publish quality gates report
+        env:
+          APP_ENV: test
+          GEMINI_STORE_INTERACTIONS: "false"
+        run: python -m evals.run_evals

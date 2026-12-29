@@ -8,8 +8,13 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from track_xuplanner import __version__
-from track_xuplanner.api.deps import get_app_settings, get_resolved_api_key
+from track_xuplanner.api.deps import (
+    get_app_settings,
+    get_observability_registry,
+    get_resolved_api_key,
+)
 from track_xuplanner.core.config import AppEnvironment, Settings
+from track_xuplanner.core.observability import ObservabilityRegistry, ObservabilitySnapshot
 from track_xuplanner.core.security import ApiKeySource, ResolvedApiKey
 
 router = APIRouter(prefix="/health", tags=["health"])
@@ -75,3 +80,15 @@ async def verify_configuration(
             embedding=settings.gemini_embedding_model,
         ),
     )
+
+
+@router.get(
+    "/metrics",
+    response_model=ObservabilitySnapshot,
+    summary="Inspect sanitized AI Ops latency, token, prompt version, and tool metrics",
+)
+async def get_observability_metrics(
+    registry: Annotated[ObservabilityRegistry, Depends(get_observability_registry)],
+) -> ObservabilitySnapshot:
+    """Return aggregated operational AI metrics with zero PII or secret exposure (`RNF-04`)."""
+    return registry.snapshot()

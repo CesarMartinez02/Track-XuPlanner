@@ -26,6 +26,7 @@ from track_xuplanner.adapters.vector_store.sqlite_hybrid_store import SqliteHybr
 from track_xuplanner.adapters.weather.open_meteo import OpenMeteoWeatherProvider
 from track_xuplanner.ai.gemini_client import GeminiClient
 from track_xuplanner.core.config import Settings, get_settings
+from track_xuplanner.core.observability import ObservabilityRegistry
 from track_xuplanner.core.security import (
     BYOK_HEADER_NAME,
     ByokNotAllowedError,
@@ -49,6 +50,16 @@ from track_xuplanner.domain.ports import (
 def get_app_settings() -> Settings:
     """Provide active application settings."""
     return get_settings()
+
+
+def get_observability_registry(request: Request) -> ObservabilityRegistry:
+    """Provide app-scoped `ObservabilityRegistry` storing strictly sanitized AI Ops metrics."""
+    existing = getattr(request.app.state, "observability_registry", None)
+    if isinstance(existing, ObservabilityRegistry):
+        return existing
+    registry = ObservabilityRegistry()
+    request.app.state.observability_registry = registry
+    return registry
 
 
 def build_weather_provider(

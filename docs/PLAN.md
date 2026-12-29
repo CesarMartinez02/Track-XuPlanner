@@ -90,8 +90,8 @@ Track-XuPlanner/
 ├── .env.example                   # Plantilla segura de variables de entorno
 ├── .gitignore                     # Exclusión estricta de secretos, DBs locales y archivos personales
 ├── .pre-commit-config.yaml        # Hooks: ruff, mypy, gitleaks/detect-secrets [Fase 1]
-├── Dockerfile                     # Contenedor non-root multi-stage [Fase 5]
-├── docker-compose.yml             # App + Observabilidad opcional [Fase 5]
+├── Dockerfile                     # Contenedor non-root multi-stage [Fase 6]
+├── docker-compose.yml             # App + Frontend + Observabilidad opcional [Fase 6]
 └── pyproject.toml                 # Dependencias, Ruff, Mypy, Pytest [Fase 1]
 ```
 
@@ -156,9 +156,10 @@ El proyecto soportará **dos modos seguros** (sin almacenar ni registrar nunca l
   - Re-planificación ante disrupciones devolviendo 2 a 3 opciones accionables estructuradas (`/api/v1/assistant/disruptions`).
   - Confirmación o rechazo explícito de modificaciones sobre la agenda (`/api/v1/assistant/actions/{proposal_id}/confirm`) y *rate limiting* por ventana deslizante.
 
-### Fase 5 — Evaluaciones (Evals) y Observabilidad
-- Suite de evaluación en `evals/` con *golden dataset* sintético (20–30 casos): precisión de *tool calling*, *groundedness* (cero alucinaciones de horarios/políticas), cumplimiento de preferencias y prueba de no-fuga de PII.
-- Trazabilidad completa (latencia, tokens, herramienta usada, versión de prompt) y reporte de métricas automatizado en CI.
+### Fase 5 — Evaluaciones (Evals) y Observabilidad *(Completada)*
+- [x] Módulo `core/observability.py` con *spans* OpenTelemetry saneados (bloqueo de claves sensibles/PII) y `ObservabilityRegistry` expuesto en `GET /api/v1/health/metrics` (latencias `avg`/`p95`, tokens `input`/`output`/`thought`, versión de prompt y contadores por herramienta).
+- [x] Suite de evaluación en `evals/` con *golden dataset* sintético de 25 escenarios (`evals/datasets/golden_cases.json`): precisión de *tool calling*, *groundedness* / abstención verificada (`"no consta en tus documentos"`), cumplimiento de preferencias + *Human-in-the-Loop* y auditoría `0%` fuga de PII mediante `SpyLLMClientWrapper`.
+- [x] Runner dual `python -m evals.run_evals` (simulador determinista para CI sin requerir cuota ni secretos + flag opcional `--live` contra Gemini real) integrado como *quality gate* bloqueante en GitHub Actions CI (`$GITHUB_STEP_SUMMARY`).
 
 ### Fase 6 — Frontend Web e Integración End-to-End
 - Desarrollo de interfaz web en `frontend/` (React + TypeScript + Vite) conectada exclusivamente al backend FastAPI:

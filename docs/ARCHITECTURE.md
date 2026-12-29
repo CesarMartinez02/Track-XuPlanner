@@ -1,6 +1,6 @@
-# Arquitectura Técnica y ADRs — Track-XuPlanner (Fases 1 a 4)
+# Arquitectura Técnica y ADRs — Track-XuPlanner (Fases 1 a 5)
 
-Este documento describe la arquitectura implementada hasta la **Fase 4**, abarcando seguridad de credenciales, dominio de movilidad, bóveda RAG híbrida, Prompt Registry versionado y Agente Orquestador con *Human-in-the-Loop*.
+Este documento describe la arquitectura implementada hasta la **Fase 5**, abarcando seguridad de credenciales, dominio de movilidad, bóveda RAG híbrida, Prompt Registry versionado, Agente Orquestador con *Human-in-the-Loop*, Observabilidad OpenTelemetry sin PII y Suite Automatizada de Evaluaciones (`evals/`).
 
 ---
 
@@ -50,7 +50,21 @@ sequenceDiagram
 
 ---
 
-## 3. Decisiones de Arquitectura (ADRs)
+## 3. Observabilidad Saneada y *Quality Gates* de Evaluaciones (Fase 5)
+
+```mermaid
+flowchart LR
+    Exec["Ingesta RAG / Consultas RAG / Agente"] -->|"Spans saneados + métricas sin PII"| Obs["ObservabilityRegistry + OpenTelemetry (core/observability.py)"]
+    Obs -->|"Snapshot JSON cero secretos"| MetricsEP["GET /api/v1/health/metrics"]
+    Golden["evals/datasets/golden_cases.json (25 casos)"] --> Runner["evals/run_evals.py (deterministic-ci | --live)"]
+    Runner -->|"Audita payloads salientes"| Spy["SpyLLMClientWrapper (0% PII Leakage)"]
+    Runner -->|"Umbrales RNF-08"| Gates["evals/metrics.py (>=90% Tools/Groundedness/Policy, 0% PII)"]
+    Gates -->|"Exit code + Markdown"| CI["GitHub Actions CI ($GITHUB_STEP_SUMMARY)"]
+```
+
+---
+
+## 4. Decisiones de Arquitectura (ADRs)
 
 ### ADR-001: Empaquetado estándar PEP 621 (`pyproject.toml` + `hatchling`)
 - **Decisión:** `pyproject.toml` oficial PEP 621 con layout `src/track_xuplanner`, compatible con `pip` y `uv`.
@@ -74,3 +88,11 @@ sequenceDiagram
   2. Exponer al modelo únicamente una *allowlist* cerrada de 4 herramientas de lectura (`get_agenda_context`, `get_weather_forecast`, `estimate_travel_route`, `query_reservation_documents`), bloqueando con `403` cualquier invocación fuera de la lista y acotando el bucle a `max_tool_iterations = 4` en modo stateless (`store=False`).
   3. Materializar cualquier cambio sugerido sobre la agenda como un registro `pending` en `plan_action_proposals`, aplicando mutaciones en `plans` única y exclusivamente a través de `POST /api/v1/assistant/actions/{proposal_id}/confirm`.
   4. Proveer un planificador determinista local de respaldo (`deterministic_planner@v1`, `degraded=True`) cuando no hay `GEMINI_API_KEY` o ante fallos del proveedor LLM.
+
+### ADR-007: Observabilidad OpenTelemetry Cero-PII y Runner Dual de Evaluaciones (`deterministic-ci` + `--live`)
+- **Contexto:** La ingeniería de IA en producción exige visibilidad cuantitativa de tokens, latencias `avg`/`p95`, herramientas y versiones de prompt (`RNF-04`), así como *quality gates* automatizados en CI (`RNF-08`, `RNF-09`) sin depender de claves de API ni cuotas externas en GitHub Actions y sin exponer PII o secretos en la telemetría.
+- **Decisión:**
+  1. Implementar `core/observability.py` combinando *spans* `opentelemetry-api` (con filtrado explícito de nombres de atributos sensibles como `api_key`, `secret`, `raw_text`, `address`) y un `ObservabilityRegistry` *thread-safe* en memoria expuesto en `GET /api/v1/health/metrics`.
+  2. Construir un *golden dataset* sintético de 25 escenarios (`evals/datasets/golden_cases.json`) auditado con `SpyLLMClientWrapper` para comprobar que el `100%` de los payloads enviados al borde del `LLMClient` tienen `0.0%` de fuga de PII.
+  3. Soportar ejecución dual en `python -m evals.run_evals`: modo determinista por defecto (`deterministic-ci`) que ejercita todo el stack real (SQLite, `SqliteHybridVectorStore`, `PIIRedactionSession`, `InjectionGuard`, `AgentToolExecutor`, `MobilityAgentOrchestrator`) en CI con *quality gates* bloqueantes (`>= 90%` Tool-Call Accuracy, `>= 90%` Groundedness, `>= 90%` Policy/HITL Compliance, `0.0%` PII Leakage), más el flag opcional `--live` para validación local directa contra Google Gemini.
+  4. Diferir el empaquetado `Dockerfile` y `docker-compose.yml` a la Fase 6 para contenedorizar backend, frontend y observabilidad en una sola iteración limpia.

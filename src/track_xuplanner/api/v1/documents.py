@@ -13,10 +13,12 @@ from track_xuplanner.api.deps import (
     get_app_settings,
     get_document_repository,
     get_location_repository,
+    get_observability_registry,
     get_optional_llm_client,
     get_vector_store,
 )
 from track_xuplanner.core.config import Settings
+from track_xuplanner.core.observability import ObservabilityRegistry
 from track_xuplanner.domain.models import RagAnswer, VaultDocument
 from track_xuplanner.domain.ports import (
     DocumentRepository,
@@ -56,6 +58,7 @@ async def upload_document(
     location_repo: Annotated[LocationRepository, Depends(get_location_repository)],
     vector_store: Annotated[VectorStore, Depends(get_vector_store)],
     llm_client: Annotated[LLMClient | None, Depends(get_optional_llm_client)],
+    observability: Annotated[ObservabilityRegistry, Depends(get_observability_registry)],
 ) -> VaultDocument:
     """Validate upload safety, extract metadata, mask PII, and index chunks (`RF-04`, `RF-05`)."""
     max_bytes = settings.max_upload_size_mb * 1024 * 1024
@@ -74,6 +77,7 @@ async def upload_document(
         enable_pii_redaction=settings.enable_pii_redaction,
         known_addresses=known_addresses,
         llm_client=llm_client,
+        observability=observability,
     )
     return await service.ingest(
         raw_filename=file.filename,
@@ -140,6 +144,7 @@ async def query_documents(
     location_repo: Annotated[LocationRepository, Depends(get_location_repository)],
     vector_store: Annotated[VectorStore, Depends(get_vector_store)],
     llm_client: Annotated[LLMClient | None, Depends(get_optional_llm_client)],
+    observability: Annotated[ObservabilityRegistry, Depends(get_observability_registry)],
 ) -> RagAnswer:
     """Execute guarded Hybrid RAG (or BM25 extractive fallback when keyless) (`RF-06`)."""
     known_addresses = await _load_known_private_addresses(location_repo)
@@ -149,6 +154,7 @@ async def query_documents(
         enable_pii_redaction=settings.enable_pii_redaction,
         known_addresses=known_addresses,
         llm_client=llm_client,
+        observability=observability,
     )
     return await retriever.query(
         payload.question,

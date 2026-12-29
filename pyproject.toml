@@ -24,6 +24,7 @@ dependencies = [
     "pypdf>=5.0.0",
     "python-multipart>=0.0.12",
     "pyyaml>=6.0.1",
+    "opentelemetry-api>=1.25.0",
 ]
 
 [project.optional-dependencies]
@@ -45,7 +46,7 @@ packages = ["src/track_xuplanner"]
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "evals"]
 
 [tool.ruff.lint]
 select = [

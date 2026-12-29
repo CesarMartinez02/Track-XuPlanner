@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import re
+import time
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -22,6 +23,10 @@ from track_xuplanner.ai.guardrails.injection_guard import (
 )
 from track_xuplanner.ai.guardrails.pii_redactor import PIIRedactionSession
 from track_xuplanner.ai.prompt_registry import PromptRegistry, get_default_prompt_registry
+from track_xuplanner.core.observability import (
+    ObservabilityRegistry,
+    get_default_observability_registry,
+)
 from track_xuplanner.domain.models import (
     DocumentChunk,
     DocumentType,
@@ -384,6 +389,7 @@ class DocumentIngestionService:
         enable_pii_redaction: bool = True,
         known_addresses: Sequence[str] = (),
         llm_client: LLMClient | None = None,
+        observability: ObservabilityRegistry | None = None,
     ) -> None:
         self._document_repo = document_repo
         self._vector_store = vector_store
@@ -392,6 +398,7 @@ class DocumentIngestionService:
         self._enable_pii_redaction = enable_pii_redaction
         self._known_addresses = tuple(known_addresses)
         self._llm_client = llm_client
+        self._observability = observability or get_default_observability_registry()
 
     async def ingest(
         self,
@@ -401,6 +408,7 @@ class DocumentIngestionService:
         content_bytes: bytes,
     ) -> VaultDocument:
         """Validate, sanitize, extract metadata, embed (or lexical-fallback), and store document."""
+        started = time.perf_counter()
         safe_filename, ext, doc_type = validate_upload_bytes(
             raw_filename=raw_filename,
             content_bytes=content_bytes,
@@ -503,6 +511,15 @@ class DocumentIngestionService:
 
         await self._vector_store.upsert_chunks(chunks, embeddings=embeddings)
         await self._document_repo.save_document(vault_doc, storage_filename=storage_filename)
+
+        elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        self._observability.record_document_ingestion(
+            document_type=doc_type,
+            chunk_count=len(chunks),
+            indexing_mode=indexing_mode,
+            injection_detected=any_injection,
+            latency_ms=elapsed_ms,
+        )
 
         logger.info(
             "Document ingested (doc_id=%s, type=%s, chunks=%d, mode=%s, pii_masked=%d, inj=%s)",

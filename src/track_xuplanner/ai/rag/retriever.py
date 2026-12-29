@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -15,6 +16,10 @@ from track_xuplanner.ai.guardrails.injection_guard import (
 )
 from track_xuplanner.ai.guardrails.pii_redactor import PIIRedactionSession
 from track_xuplanner.ai.prompt_registry import PromptRegistry, get_default_prompt_registry
+from track_xuplanner.core.observability import (
+    ObservabilityRegistry,
+    get_default_observability_registry,
+)
 from track_xuplanner.domain.models import (
     DEGRADED_RAG_WARNING,
     NO_DOCUMENT_EVIDENCE_RESPONSE,
@@ -92,6 +97,7 @@ class HybridRagRetriever:
         known_addresses: Sequence[str] = (),
         llm_client: LLMClient | None = None,
         prompt_registry: PromptRegistry | None = None,
+        observability: ObservabilityRegistry | None = None,
     ) -> None:
         self._vector_store = vector_store
         self._document_repo = document_repo
@@ -99,6 +105,7 @@ class HybridRagRetriever:
         self._known_addresses = tuple(known_addresses)
         self._llm_client = llm_client
         self._prompt_registry = prompt_registry or get_default_prompt_registry()
+        self._observability = observability or get_default_observability_registry()
 
     async def _maybe_backfill_pending_embeddings(
         self,
@@ -135,6 +142,7 @@ class HybridRagRetriever:
         document_ids: Sequence[str] | None = None,
     ) -> RagAnswer:
         """Answer a user question grounded strictly in indexed documents with explicit citations."""
+        started = time.perf_counter()
         sanitized_q = sanitize_user_query(question)
         pii_session = PIIRedactionSession(
             enabled=self._enable_pii_redaction,
@@ -168,7 +176,7 @@ class HybridRagRetriever:
         )
 
         if not retrieved:
-            return RagAnswer(
+            ans_empty = RagAnswer(
                 answer=NO_DOCUMENT_EVIDENCE_RESPONSE,
                 found_in_documents=False,
                 citations=[],
@@ -176,13 +184,21 @@ class HybridRagRetriever:
                 degraded=degraded,
                 warning=DEGRADED_RAG_WARNING if degraded else None,
             )
+            self._observability.record_rag_query(
+                prompt_version="lexical_extractive@v1" if degraded else "rag_qa@v1",
+                latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                degraded=degraded,
+                found_in_documents=False,
+                citations_count=0,
+            )
+            return ans_empty
 
         if self._llm_client is None or degraded:
             extractive_text, citations = _build_extractive_fallback_answer(
                 sanitized_q.clean_text,
                 retrieved,
             )
-            return RagAnswer(
+            ans_fb = RagAnswer(
                 answer=extractive_text,
                 found_in_documents=True,
                 citations=citations,
@@ -190,6 +206,14 @@ class HybridRagRetriever:
                 degraded=True,
                 warning=DEGRADED_RAG_WARNING,
             )
+            self._observability.record_rag_query(
+                prompt_version="lexical_extractive@v1",
+                latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                degraded=True,
+                found_in_documents=True,
+                citations_count=len(citations),
+            )
+            return ans_fb
 
         # Build PII-redacted, injection-fenced context for Gemini synthesis
         fenced_blocks: list[str] = []
@@ -219,12 +243,21 @@ class HybridRagRetriever:
                 system_instruction=template.render_system_instruction(),
                 max_output_tokens=template.max_output_tokens,
             )
-            return self._parse_grounded_llm_response(
+            parsed_ans = self._parse_grounded_llm_response(
                 raw_text=gen_res.text,
                 retrieved=retrieved,
                 by_chunk_id=by_chunk_id,
                 pii_session=pii_session,
             )
+            self._observability.record_rag_query(
+                prompt_version=template.prompt_id,
+                latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                degraded=False,
+                found_in_documents=parsed_ans.found_in_documents,
+                citations_count=len(parsed_ans.citations),
+                token_usage=gen_res.usage,
+            )
+            return parsed_ans
         except LLMProviderError as exc:
             logger.warning(
                 "LLM synthesis failed (status=%s); returning extractive fallback with citations.",
@@ -234,7 +267,7 @@ class HybridRagRetriever:
                 sanitized_q.clean_text,
                 retrieved,
             )
-            return RagAnswer(
+            ans_err_fb = RagAnswer(
                 answer=extractive_text,
                 found_in_documents=True,
                 citations=citations,
@@ -242,6 +275,14 @@ class HybridRagRetriever:
                 degraded=True,
                 warning=DEGRADED_RAG_WARNING,
             )
+            self._observability.record_rag_query(
+                prompt_version=template.prompt_id,
+                latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
+                degraded=True,
+                found_in_documents=True,
+                citations_count=len(citations),
+            )
+            return ans_err_fb
 
     @staticmethod
     def _parse_grounded_llm_response(

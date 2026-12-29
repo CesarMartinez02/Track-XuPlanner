@@ -23,6 +23,10 @@ from track_xuplanner.ai.guardrails.pii_redactor import PIIRedactionSession
 from track_xuplanner.ai.prompt_registry import PromptRegistry, get_default_prompt_registry
 from track_xuplanner.ai.rag.retriever import HybridRagRetriever
 from track_xuplanner.core.logging import get_trace_id
+from track_xuplanner.core.observability import (
+    ObservabilityRegistry,
+    get_default_observability_registry,
+)
 from track_xuplanner.domain.models import (
     DEGRADED_AGENT_WARNING,
     AgentExecutionTrace,
@@ -52,6 +56,7 @@ from track_xuplanner.domain.ports import (
     PlanRepository,
     PreferenceRepository,
     RouteProvider,
+    TokenUsage,
     WeatherProvider,
     build_stateless_continuation_input,
     build_user_input_step,
@@ -115,6 +120,7 @@ class MobilityAgentOrchestrator:
         rag_retriever: HybridRagRetriever,
         llm_client: LLMClient | None = None,
         prompt_registry: PromptRegistry | None = None,
+        observability: ObservabilityRegistry | None = None,
         enable_pii_redaction: bool = True,
         max_tool_iterations: int = 4,
     ) -> None:
@@ -130,6 +136,7 @@ class MobilityAgentOrchestrator:
         self._rag_retriever = rag_retriever
         self._llm_client = llm_client
         self._prompt_registry = prompt_registry or get_default_prompt_registry()
+        self._observability = observability or get_default_observability_registry()
         self._enable_pii_redaction = enable_pii_redaction
         self._max_tool_iterations = max_tool_iterations
 
@@ -284,6 +291,9 @@ class MobilityAgentOrchestrator:
         output_schema = _AgentStructuredDraft.model_json_schema()
 
         current_steps = [build_user_input_step(user_prompt)]
+        input_toks = 0
+        output_toks = 0
+        thought_toks = 0
         total_tokens = 0
         steps_taken = 0
 
@@ -299,6 +309,9 @@ class MobilityAgentOrchestrator:
                     max_output_tokens=template.max_output_tokens,
                 )
                 steps_taken += 1
+                input_toks += turn.usage.input_tokens
+                output_toks += turn.usage.output_tokens
+                thought_toks += turn.usage.thought_tokens
                 total_tokens += turn.usage.total_tokens
 
                 if not turn.has_tool_calls:
@@ -322,6 +335,9 @@ class MobilityAgentOrchestrator:
                     max_output_tokens=template.max_output_tokens,
                 )
                 steps_taken += 1
+                input_toks += synthesis_turn.usage.input_tokens
+                output_toks += synthesis_turn.usage.output_tokens
+                thought_toks += synthesis_turn.usage.thought_tokens
                 total_tokens += synthesis_turn.usage.total_tokens
                 final_text = synthesis_turn.text
 
@@ -358,6 +374,16 @@ class MobilityAgentOrchestrator:
                 steps_taken=max(1, steps_taken),
                 total_tokens=total_tokens,
                 total_latency_ms=elapsed_ms,
+            )
+            self._observability.record_agent_run(
+                trace,
+                degraded=False,
+                token_usage=TokenUsage(
+                    input_tokens=input_toks,
+                    output_tokens=output_toks,
+                    thought_tokens=thought_toks,
+                    total_tokens=total_tokens,
+                ),
             )
             logger.info(
                 "Agent run completed (prompt=%s, steps=%d, tools=%d, tokens=%d, latency_ms=%.2f)",
@@ -640,6 +666,7 @@ class MobilityAgentOrchestrator:
             total_tokens=0,
             total_latency_ms=elapsed_ms,
         )
+        self._observability.record_agent_run(trace, degraded=True)
 
         return CopilotResponse(
             intent=intent,
