@@ -1,4 +1,4 @@
-name: CI — Quality, Security, Tests & AI Evals
+name: CI — Quality, Security, Tests, AI Evals & Frontend
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   quality-security-and-evals:
-    name: Lint, Typecheck, Security, Pytest & AI Ops Evals
+    name: Backend Lint, Typecheck, Security, Pytest & AI Ops Evals
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -62,3 +62,38 @@ jobs:
           APP_ENV: test
           GEMINI_STORE_INTERACTIONS: "false"
         run: python -m evals.run_evals
+
+  frontend-quality-and-tests:
+    name: Frontend Typecheck, Vitest Security Tests & Bundle Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: TypeScript strict check
+        run: npm run typecheck
+
+      - name: Run Vitest UI & RSEC-12 BYOK security tests
+        run: npm test
+
+      - name: Build production SPA bundle & verify zero embedded API keys
+        run: |
+          npm run build
+          if grep -rnE "AIza[0-9A-Za-z_-]{35}" dist/; then
+            echo "ERROR: Potential Google API key detected in frontend bundle!"
+            exit 1
+          fi

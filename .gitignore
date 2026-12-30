@@ -9,6 +9,7 @@
 *secret*
 *credentials*
 !tests/**/*.py
+!frontend/src/**
 
 # =========================
 # Local Data & Personal Docs (NEVER commit PII)

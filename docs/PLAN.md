@@ -161,13 +161,13 @@ El proyecto soportará **dos modos seguros** (sin almacenar ni registrar nunca l
 - [x] Suite de evaluación en `evals/` con *golden dataset* sintético de 25 escenarios (`evals/datasets/golden_cases.json`): precisión de *tool calling*, *groundedness* / abstención verificada (`"no consta en tus documentos"`), cumplimiento de preferencias + *Human-in-the-Loop* y auditoría `0%` fuga de PII mediante `SpyLLMClientWrapper`.
 - [x] Runner dual `python -m evals.run_evals` (simulador determinista para CI sin requerir cuota ni secretos + flag opcional `--live` contra Gemini real) integrado como *quality gate* bloqueante en GitHub Actions CI (`$GITHUB_STEP_SUMMARY`).
 
-### Fase 6 — Frontend Web e Integración End-to-End
-- Desarrollo de interfaz web en `frontend/` (React + TypeScript + Vite) conectada exclusivamente al backend FastAPI:
-  - **Panel de Agenda y Preferencias:** gestión de planes del día, lugares frecuentes por alias (`Casa`, `Trabajo`) y reglas de movilidad.
-  - **Bóveda de Documentos (RAG):** carga de PDFs/texto (entradas, reservas, pólizas) con vista de metadatos extraídos.
-  - **Copiloto de Movilidad y Disrupciones:** interfaz de conversación con tarjetas estructuradas de opciones (pros, contras, tiempos estimados, citas exactas al documento) y botón de confirmación (*Human-in-the-Loop*).
-  - **Configuración Segura de API Key (BYOK):** campo oculto (`type="password"`) mantenido **solo en memoria del navegador** (nunca en `localStorage` ni embebido en el build), enviado por header `X-Gemini-Api-Key` y con indicador de estado sin mostrar el valor.
-- Empaquetado full-stack con `Dockerfile` multi-stage (*non-root*), `docker-compose.yml` (backend + frontend + observabilidad opcional) y `README.md` completo con diagramas y resultados de evals.
+### Fase 6 — Frontend Web e Integración End-to-End *(Completada)*
+- [x] Desarrollo de interfaz web en `frontend/` (React 19 + TypeScript estricto + Vite + sistema CSS modular con tokens propios) conectada exclusivamente al backend FastAPI:
+  - [x] **Panel de Agenda y Preferencias (`RF-14`):** gestión de planes del día, lugares frecuentes por alias (`Casa`, `Oficina`) sin enviar direcciones privadas al LLM, reglas de movilidad y visor de clima/ruta en tiempo real con alerta explícita en modo degradado.
+  - [x] **Bóveda de Documentos RAG (`RF-15`):** carga validada de PDFs/texto (`<= 5 MB`), metadatos extraídos, estado de indexación (`hybrid` / `lexical-fallback`) y consultas con citas verificables.
+  - [x] **Copiloto de Movilidad y Disrupciones (`RF-16`):** tarjetas comparativas de 2 a 3 opciones accionables (pros, contras, tiempos estimados, citas exactas), controles explícitos *Human-in-the-Loop* (`Confirmar cambio` / `Rechazar`) y visor de telemetría AI Ops (`/api/v1/health/metrics`).
+  - [x] **Configuración Segura de API Key BYOK (`RF-17`, `RSEC-12`):** campo `type="password"` mantenido **solo en memoria JS** de la pestaña activa (verificado con tests Vitest de cero escritura en `localStorage` / `sessionStorage`), enviado vía `X-Gemini-Api-Key`.
+- [x] Empaquetado full-stack con `Dockerfile` multi-stage (*non-root* `UID 10001`), `frontend/Dockerfile` (*non-root* `nginx-unprivileged` en `:3000`), `docker-compose.yml` de 2 servicios endurecidos, job de frontend en GitHub Actions CI y `README.md` raíz completo con diagramas y resultados de `evals/`.
 
 ---
 

@@ -1,16 +1,17 @@
-# Arquitectura Técnica y ADRs — Track-XuPlanner (Fases 1 a 5)
+# Arquitectura Técnica y ADRs — Track-XuPlanner (Fases 1 a 6 — Full-Stack)
 
-Este documento describe la arquitectura implementada hasta la **Fase 5**, abarcando seguridad de credenciales, dominio de movilidad, bóveda RAG híbrida, Prompt Registry versionado, Agente Orquestador con *Human-in-the-Loop*, Observabilidad OpenTelemetry sin PII y Suite Automatizada de Evaluaciones (`evals/`).
+Este documento describe la arquitectura completa de **Track-XuPlanner** de extremo a extremo, abarcando el frontend React + TypeScript con BYOK solo en memoria, el backend FastAPI en Arquitectura Limpia/Hexagonal, la bóveda RAG híbrida, el Agente Orquestador con *Human-in-the-Loop*, la observabilidad OpenTelemetry cero-PII, la suite automatizada de evaluaciones (`evals/`) y el despliegue *non-root* en contenedores.
 
 ---
 
-## 1. Arquitectura Limpia / Hexagonal Completa del Backend
+## 1. Arquitectura Full-Stack y Hexagonal
 
 ```mermaid
 flowchart TD
-    Client["Cliente HTTP / Futuro Frontend"] -->|"REST v1 + Header opcional X-Gemini-Api-Key"| API["Capa API (health, plans, documents, assistant)"]
+    Browser["Frontend SPA (React 19 + TypeScript + Vite / Nginx unprivileged :3000)"] -->|"REST /api/v1 + X-Gemini-Api-Key efímero en memoria"| API["Backend FastAPI Non-Root :8000 (health, plans, documents, assistant)"]
     API -->|"Rate Limiting + Guardrails"| Guardrails["Guardrails IA (PIIRedactionSession + InjectionGuard)"]
     API -->|"Orquestación"| Agent["MobilityAgentOrchestrator + PromptRegistry (prompts/*.yaml)"]
+    API -->|"Spans + Métricas sin PII"| Obs["ObservabilityRegistry + OpenTelemetry (/api/v1/health/metrics)"]
     Agent -->|"Allowlist Read-Only"| Tools["AgentToolExecutor (4 herramientas de solo lectura)"]
     Agent -->|"Propuestas pendientes HITL"| Proposals["Tabla plan_action_proposals (pending -> confirmed/rejected)"]
     Tools -->|"Protocols"| Ports["Puertos de Dominio (LLMClient, Repositories, VectorStore, Weather, Route)"]
@@ -96,3 +97,10 @@ flowchart LR
   2. Construir un *golden dataset* sintético de 25 escenarios (`evals/datasets/golden_cases.json`) auditado con `SpyLLMClientWrapper` para comprobar que el `100%` de los payloads enviados al borde del `LLMClient` tienen `0.0%` de fuga de PII.
   3. Soportar ejecución dual en `python -m evals.run_evals`: modo determinista por defecto (`deterministic-ci`) que ejercita todo el stack real (SQLite, `SqliteHybridVectorStore`, `PIIRedactionSession`, `InjectionGuard`, `AgentToolExecutor`, `MobilityAgentOrchestrator`) en CI con *quality gates* bloqueantes (`>= 90%` Tool-Call Accuracy, `>= 90%` Groundedness, `>= 90%` Policy/HITL Compliance, `0.0%` PII Leakage), más el flag opcional `--live` para validación local directa contra Google Gemini.
   4. Diferir el empaquetado `Dockerfile` y `docker-compose.yml` a la Fase 6 para contenedorizar backend, frontend y observabilidad en una sola iteración limpia.
+
+### ADR-008: Frontend React + TypeScript con BYOK Estrictamente en Memoria y Despliegue Dual *Non-Root*
+- **Contexto:** La interfaz web debe exponer la agenda, bóveda RAG y copiloto *Human-in-the-Loop* (`RF-14..17`) sin introducir vectores XSS/almacenamiento persistente de claves en el navegador (`RSEC-12`) ni contenedores ejecutándose como `root` (`RSEC-11`).
+- **Decisión:**
+  1. Construir `frontend/` con React 19, TypeScript (`strict: true`), Vite y sistema CSS modular con tokens propios (cero dependencias pesadas de estilos).
+  2. Aislar la clave BYOK dentro de una clausura privada en memoria JS (`frontend/src/api/byokStore.ts`), prohibiendo el uso de `localStorage`, `sessionStorage`, cookies o variables `VITE_*` con secretos, y verificándolo automáticamente mediante tests Vitest + auditoría del bundle en CI.
+  3. Desplegar el stack completo mediante 2 contenedores multi-stage sin privilegios (`docker-compose.yml`): `backend` Python 3.12-slim ejecutándose bajo `UID 10001` y `frontend` sobre `nginxinc/nginx-unprivileged:1.27-alpine` (`UID 101`) en `:3000` haciendo reverse-proxy de `/api/` hacia `http://backend:8000/api/` con cabeceras `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` y `Cache-Control: no-store`.
